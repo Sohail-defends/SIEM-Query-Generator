@@ -1,4 +1,4 @@
-SIEM Query Generator
+## SIEM Query Generator
 
 A practical tool for building SIEM queries around real-world SOC investigation scenarios.
 
@@ -8,7 +8,7 @@ I built SIEM Query Generator to make query writing more organized and help simpl
 
 The application allows users to select a SIEM platform, choose an investigation scenario, enter relevant details, configure a custom time range, and generate query templates through a simple desktop interface.
 
- Project Overview
+# Project Overview
 
 SIEM Query Generator is a Python-based desktop application designed to assist with common SOC investigation tasks.
 
@@ -16,7 +16,7 @@ Instead of starting every investigation with a blank query, users can select fro
 
 The goal is to make SIEM query generation more accessible, structured, and practical for cybersecurity learners and security analysts.
 
-✨ Key Features
+# ✨ Key Features
 
 - Multiple SIEM Platforms: Generate query templates for supported platforms, including Splunk, Microsoft Sentinel, and Elastic.
 - 20 Investigation Scenarios: Choose from a range of common security investigation scenarios.
@@ -27,7 +27,7 @@ The goal is to make SIEM query generation more accessible, structured, and pract
 - Query Management: Copy and export generated queries for further use.
 - Desktop Interface: A dark-themed graphical interface built with Python and CustomTkinter.
 
- Supported Investigation Scenarios
+# Supported Investigation Scenarios
 
 The application includes 20 investigation scenarios:
 
@@ -52,7 +52,7 @@ The application includes 20 investigation scenarios:
 19. Data Access and File Theft
 20. Endpoint Security Investigation
 
-🛠️ Built With
+# 🛠️ Built With
 
 - Python
 - CustomTkinter
@@ -60,7 +60,7 @@ The application includes 20 investigation scenarios:
 - JSON
 - Regular Expressions
 
-💻 Getting Started
+# 💻 Getting Started
 
 There are two ways to use the application.
 
@@ -88,14 +88,14 @@ Run the application:
 
 python "SIEM Query Generator v1.py"
 
-⚠️ Important Notes
+# ⚠️ Important Notes
 
 - The application generates query templates locally. It does not directly connect to or execute queries inside a SIEM platform.
 - Generated queries may need adjustments depending on your SIEM configuration.
 - Always verify index names, table names, field names, event sources, time settings, and query syntax before using a generated query.
 - Query results depend on the logs and data available in your environment.
 
-🎯 Why I Built This Project
+# Why I Built This Project
 
 While learning cybersecurity and SOC operations, I realized that writing SIEM queries involves more than remembering syntax. An analyst also needs to understand which fields to search, what events to investigate, and how different activities may be connected.
 
@@ -103,7 +103,7 @@ I wanted to build something practical that brings these investigation steps toge
 
 This project helped me work on Python development while improving my understanding of SIEM platforms, security logs, and common SOC investigation workflows.
 
-👨‍💻 About
+# About
 
 Sohail Defends
 
@@ -111,20 +111,12 @@ Cybersecurity | SOC Operations | Blue Team
 
 ## 📸 Application Screenshots
 
-![Screenshot 195](screenshots/Screenshot%20(195).png)
-
-![Screenshot 196](screenshots/Screenshot%20(196).png)
-
-![Screenshot 197](screenshots/Screenshot%20(197).png)
-
-![Screenshot 198](screenshots/Screenshot%20(198).png)
-
-![Screenshot 199](screenshots/Screenshot%20(199).png)
-
-![Screenshot 200](screenshots/Screenshot%20(200).png)
-
-![Screenshot 201](screenshots/Screenshot%20(201).png)
-
-![Screenshot 202](screenshots/Screenshot%20(202).png)
-
-![Screenshot 203](screenshots/Screenshot%20(203).png)
+![Screenshot 195](Screenshot%20(195).png)
+![Screenshot 196](Screenshot%20(196).png)
+![Screenshot 197](Screenshot%20(197).png)
+![Screenshot 198](Screenshot%20(198).png)
+![Screenshot 199](Screenshot%20(199).png)
+![Screenshot 200](Screenshot%20(200).png)
+![Screenshot 201](Screenshot%20(201).png)
+![Screenshot 202](Screenshot%20(202).png)
+![Screenshot 203](Screenshot%20(203).png)
