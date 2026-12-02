@@ -109,14 +109,12 @@ Sohail Defends
 
 Cybersecurity | SOC Operations | Blue Team
 
-## 📸 Application Screenshots
-
-![Screenshot 195](Screenshot%20(195).png)
-![Screenshot 196](Screenshot%20(196).png)
-![Screenshot 197](Screenshot%20(197).png)
-![Screenshot 198](Screenshot%20(198).png)
-![Screenshot 199](Screenshot%20(199).png)
-![Screenshot 200](Screenshot%20(200).png)
-![Screenshot 201](Screenshot%20(201).png)
-![Screenshot 202](Screenshot%20(202).png)
-![Screenshot 203](Screenshot%20(203).png)
+## 🖥️ Application Screenshots
+![Screenshot 1](Screenshot%20(205).png)
+![Screenshot 2](Screenshot%20(206).png)
+![Screenshot 3](Screenshot%20(207).png)
+![Screenshot 4](Screenshot%20(208).png)
+![Screenshot 5](Screenshot%20(209).png)
+![Screenshot 6](Screenshot%20(210).png)
+![Screenshot 7](Screenshot%20(211).png)
+![Screenshot 8](Screenshot%20(212).png)
