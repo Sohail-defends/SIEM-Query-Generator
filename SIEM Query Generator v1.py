@@ -1,690 +1,1317 @@
-import customtkinter as ctk
-import tkinter as tk
-from tkinter import messagebox, filedialog
-from datetime import datetime, timedelta, timezone
+"""
+SOC Investigation Builder
+A local query generator for Splunk SPL, Microsoft Sentinel KQL, and Elastic ES|QL.
+
+Important:
+- This application GENERATES queries. It does not connect to or execute queries in a SIEM.
+- Field names and data sources vary by environment. Edit the Field Mapping tab to match
+  your SIEM schema, and review the source notes before running a generated query.
+- KQL defaults are Microsoft Defender / Sentinel-friendly table choices, but your
+  workspace may use different tables or connectors.
+"""
+
 import json
 import re
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+from datetime import datetime
 
-# SOC Investigation Builder
-# Query templates are generated locally and are NOT executed.
-# Verify indexes, tables, field names, event sources, and syntax against your SIEM.
+try:
+    import customtkinter as ctk
+    USE_CTK = True
+except ImportError:
+    ctk = None
+    USE_CTK = False
 
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
-
-BG = "#0d1117"
-CARD = "#161b22"
-ACCENT = "#58a6ff"
-GREEN = "#238636"
-GREEN_HOVER = "#2ea043"
-QUERY_BG = "#0b1b13"
-QUERY_COLOR = "#7ee787"
-TEXT = "#c9d1d9"
-MUTED = "#8b949e"
-BORDER = "#30363d"
-ERROR = "#ff6b6b"
-
-DISPLAY_TIME_FORMAT = "%Y-%m-%d %H:%M"
-
+APP_TITLE = "SIEM Query Generator"
 
 INVESTIGATIONS = {
-    "Brute-Force Attack": {
-        "description": "Find repeated failed logins, identify source IPs and users, then check whether a successful login followed.",
-        "fields": [("Username", "username"), ("Source IP", "src_ip"), ("Host", "host")],
-        "steps": [("Find failed logins", "failed_login"), ("Identify targeted accounts", "targeted_users"), ("Find source IPs", "source_ips"), ("Check successful logins", "successful_login"), ("Check success after failures", "success_after_failure"), ("Check account lockouts", "account_lockout")]
+    "Brute-Force Attack": [
+        "Find failed logins", "Identify targeted accounts", "Identify source IPs",
+        "Check successful logins", "Correlate successful logins after failures",
+        "Check account lockouts"
+    ],
+    "Compromised Account": [
+        "Review login history", "Find unusual login locations", "Check MFA activity",
+        "Review account changes", "Identify affected hosts"
+    ],
+    "Phishing Email": [
+        "Search by sender", "Find matching messages", "Identify recipients",
+        "Check URL activity", "Review related endpoint activity"
+    ],
+    "Malicious PowerShell": [
+        "Find PowerShell executions", "Search suspicious commands",
+        "Find encoded commands", "Review process trees", "Review script-block logs"
+    ],
+    "Malware Infection": [
+        "Find endpoint security alerts", "Search file hashes", "Review process activity",
+        "Identify affected hosts", "Build an event timeline"
+    ],
+    "Suspicious DNS Traffic": [
+        "Search DNS queries", "Find frequently queried domains",
+        "Find NXDOMAIN responses", "Check DNS query frequency"
+    ],
+    "Command-and-Control Activity": [
+        "Review outbound network traffic", "Find repeated connections",
+        "Identify destination IPs and domains", "Correlate endpoint activity"
+    ],
+    "Lateral Movement": [
+        "Find remote logins", "Review SMB activity", "Review RDP activity",
+        "Find remote execution", "Build a host timeline"
+    ],
+    "Privilege Escalation": [
+        "Find privileged logins", "Review group membership changes",
+        "Find privilege-related events", "Review account changes"
+    ],
+    "Data Exfiltration": [
+        "Find high outbound data volume", "Review web uploads",
+        "Check USB activity", "Build an activity timeline"
+    ],
+    "Ransomware Activity": [
+        "Find mass file changes", "Search ransom-note files",
+        "Review backup activity", "Review suspicious processes",
+        "Find endpoint security alerts"
+    ],
+    "Suspicious Login Activity": [
+        "Review login history", "Check unusual login times",
+        "Review source IP addresses", "Check password changes"
+    ],
+    "Insider Threat": [
+        "Review user activity", "Review file activity",
+        "Check outbound data volume", "Check USB activity"
+    ],
+    "Account Creation and Modification": [
+        "Find account creation events", "Review account changes",
+        "Identify the account creator", "Review group membership changes"
+    ],
+    "Persistence Mechanisms": [
+        "Find scheduled-task creation", "Find service installations",
+        "Review registry changes", "Review process activity"
+    ],
+    "Suspicious Network Connections": [
+        "Review network connections", "Review destination ports",
+        "Find allowed firewall traffic", "Find blocked firewall traffic"
+    ],
+    "Web Application Attacks": [
+        "Search SQL injection indicators", "Search XSS indicators",
+        "Find web scanning activity", "Review web request scope"
+    ],
+    "Vulnerability Exploitation": [
+        "Find vulnerability/security alerts", "Review web activity",
+        "Review endpoint activity", "Build an event timeline"
+    ],
+    "Data Access and File Theft": [
+        "Review file access", "Find web downloads",
+        "Check outbound data volume", "Build an activity timeline"
+    ],
+    "Endpoint Security Investigation": [
+        "Find endpoint security alerts", "Review process trees",
+        "Search file hashes", "Identify affected hosts"
+    ],
+}
+
+DEFAULT_MAPPINGS = {
+    "Splunk SPL": {
+        "index": "main",
+        "time": "_time", "user": "user", "src_ip": "src_ip", "dest_ip": "dest_ip",
+        "host": "host", "hostname": "ComputerName", "domain": "query",
+        "url": "url", "sender": "src", "recipient": "recipient", "file_hash": "file_hash",
+        "process": "process_name", "command": "process", "event_id": "EventCode",
+        "action": "action", "status": "status", "port": "dest_port",
+        "bytes_out": "bytes_out", "file": "file_name", "parent_process": "parent_process",
+        "country": "country", "app": "app", "subject": "subject", "account": "TargetUserName",
+        "creator": "SubjectUserName", "group": "GroupName", "task": "TaskName",
+        "service": "ServiceName", "registry": "TargetObject", "severity": "severity",
+        "vendor": "vendor_product", "protocol": "protocol", "method": "http_method",
+        "uri": "uri_path", "response": "status", "device": "device_name",
     },
-    "Compromised Account": {
-        "description": "Review sign-in history and account activity for signs that an account was taken over.",
-        "fields": [("Username", "username"), ("Source IP", "src_ip"), ("Host", "host")],
-        "steps": [("Review login history", "login_history"), ("Find unusual login locations", "login_locations"), ("Check MFA activity", "mfa"), ("Review account changes", "account_changes"), ("Check affected hosts", "affected_hosts")]
+    "Microsoft Sentinel KQL": {
+        "table_override": "",
+        "time": "TimeGenerated", "user": "AccountName", "src_ip": "IpAddress",
+        "dest_ip": "RemoteIP", "host": "DeviceName", "hostname": "Computer",
+        "domain": "Name", "url": "Url", "sender": "SenderFromAddress",
+        "recipient": "RecipientEmailAddress", "file_hash": "SHA256",
+        "process": "FileName", "command": "ProcessCommandLine", "event_id": "EventID",
+        "action": "ActionType", "status": "ResultType", "port": "RemotePort",
+        "bytes_out": "SentBytes", "file": "FileName", "parent_process": "InitiatingProcessFileName",
+        "country": "Location", "app": "AppDisplayName", "subject": "Subject",
+        "account": "TargetAccount", "creator": "SubjectAccount", "group": "GroupName",
+        "task": "TaskName", "service": "ServiceName", "registry": "RegistryKey",
+        "severity": "AlertSeverity", "vendor": "ProductName", "protocol": "Protocol",
+        "method": "RequestMethod", "uri": "RequestUri", "response": "ResponseCode",
+        "device": "DeviceName",
     },
-    "Phishing Email": {
-        "description": "Trace a suspicious email, its sender and recipients, and investigate URL or attachment activity.",
-        "fields": [("Sender", "sender"), ("Recipient", "recipient"), ("Subject", "subject"), ("URL/domain", "domain")],
-        "steps": [("Search by sender", "email_sender"), ("Find matching messages", "email_message"), ("Identify recipients", "email_recipients"), ("Check URL activity", "url_activity"), ("Review related endpoint activity", "endpoint")]
+    "Elastic ES|QL": {
+        "index_pattern": "logs-*",
+        "time": "@timestamp", "user": "user.name", "src_ip": "source.ip",
+        "dest_ip": "destination.ip", "host": "host.name", "hostname": "host.hostname",
+        "domain": "dns.question.name", "url": "url.original", "sender": "email.from.address",
+        "recipient": "email.to.address", "file_hash": "file.hash.sha256",
+        "process": "process.name", "command": "process.command_line", "event_id": "event.code",
+        "action": "event.action", "status": "event.outcome", "port": "destination.port",
+        "bytes_out": "destination.bytes", "file": "file.name",
+        "parent_process": "process.parent.name", "country": "source.geo.country_name",
+        "app": "service.name", "subject": "email.subject", "account": "user.target.name",
+        "creator": "user.name", "group": "group.name", "task": "process.name",
+        "service": "service.name", "registry": "registry.path", "severity": "event.severity",
+        "vendor": "observer.vendor", "protocol": "network.protocol", "method": "http.request.method",
+        "uri": "url.path", "response": "http.response.status_code", "device": "host.name",
     },
-    "Malicious PowerShell": {
-        "description": "Look for suspicious PowerShell execution, encoded commands and related process activity.",
-        "fields": [("Username", "username"), ("Host", "host"), ("Process/command", "process")],
-        "steps": [("Find PowerShell executions", "powershell"), ("Search suspicious commands", "suspicious_commands"), ("Find encoded commands", "encoded_commands"), ("Review process tree", "process_tree"), ("Review script block logs", "script_blocks")]
-    },
-    "Malware Infection": {
-        "description": "Search endpoint detections, file hashes and process activity around a suspected infection.",
-        "fields": [("Host", "host"), ("File hash", "hash"), ("File name", "filename")],
-        "steps": [("Find endpoint alerts", "security_alerts"), ("Search file hash", "file_hash"), ("Review process activity", "process_tree"), ("Check affected hosts", "affected_hosts"), ("Build event timeline", "timeline")]
-    },
-    "Suspicious DNS Traffic": {
-        "description": "Identify unusual DNS lookups, rare domains, NXDOMAIN responses and high query frequency.",
-        "fields": [("Domain", "domain"), ("Host", "host"), ("Source IP", "src_ip")],
-        "steps": [("Search DNS queries", "dns"), ("Find top queried domains", "top_domains"), ("Find NXDOMAIN responses", "nxdomain"), ("Check DNS query frequency", "dns_frequency")]
-    },
-    "Command-and-Control Activity": {
-        "description": "Investigate repeated outbound connections and suspicious destination infrastructure.",
-        "fields": [("Destination IP", "dest_ip"), ("Domain", "domain"), ("Host", "host")],
-        "steps": [("Review outbound network traffic", "network"), ("Find repeated connections", "connection_frequency"), ("Identify destinations", "destinations"), ("Correlate endpoint activity", "endpoint")]
-    },
-    "Lateral Movement": {
-        "description": "Look for remote logons, SMB/RDP use and remote execution between internal systems.",
-        "fields": [("Username", "username"), ("Source IP", "src_ip"), ("Host", "host")],
-        "steps": [("Find remote logins", "remote_logins"), ("Review SMB activity", "smb"), ("Review RDP activity", "rdp"), ("Find remote execution", "remote_execution"), ("Build host timeline", "timeline")]
-    },
-    "Privilege Escalation": {
-        "description": "Check privileged logons, group membership changes and privilege-related events.",
-        "fields": [("Username", "username"), ("Host", "host")],
-        "steps": [("Find privileged logins", "privileged_logins"), ("Review group changes", "group_changes"), ("Find privilege events", "privilege_events"), ("Review account changes", "account_changes")]
-    },
-    "Data Exfiltration": {
-        "description": "Look for unusual outbound data volume, uploads and removable-media activity.",
-        "fields": [("Username", "username"), ("Host", "host"), ("Destination IP", "dest_ip")],
-        "steps": [("Find high outbound volume", "outbound_volume"), ("Review web uploads", "web_uploads"), ("Check USB activity", "usb"), ("Build activity timeline", "timeline")]
-    },
-    "Ransomware Activity": {
-        "description": "Look for mass file changes, ransom-note creation and backup-related activity.",
-        "fields": [("Host", "host"), ("Username", "username"), ("File path", "filepath")],
-        "steps": [("Find mass file changes", "mass_file_changes"), ("Search ransom-note files", "ransom_notes"), ("Review backup activity", "backup"), ("Review suspicious processes", "process_tree"), ("Find endpoint alerts", "security_alerts")]
-    },
-    "Suspicious Login Activity": {
-        "description": "Investigate unusual sign-in times, source addresses and password changes.",
-        "fields": [("Username", "username"), ("Source IP", "src_ip"), ("Host", "host")],
-        "steps": [("Review login history", "login_history"), ("Check unusual login times", "login_times"), ("Review source IPs", "source_ips"), ("Check password changes", "password_changes")]
-    },
-    "Insider Threat": {
-        "description": "Review unusual user activity, file access and data movement indicators.",
-        "fields": [("Username", "username"), ("Host", "host"), ("File path", "filepath")],
-        "steps": [("Review user activity", "login_history"), ("Review file activity", "file_activity"), ("Check outbound volume", "outbound_volume"), ("Check USB activity", "usb")]
-    },
-    "Account Creation and Modification": {
-        "description": "Identify new accounts, account changes and the user or process responsible.",
-        "fields": [("Target username", "username"), ("Host", "host"), ("Actor username", "actor")],
-        "steps": [("Find account creation", "account_creation"), ("Review account changes", "account_changes"), ("Identify account creator", "account_creator"), ("Review group changes", "group_changes")]
-    },
-    "Persistence Mechanisms": {
-        "description": "Search common persistence locations such as scheduled tasks, services and registry changes.",
-        "fields": [("Host", "host"), ("Username", "username")],
-        "steps": [("Find scheduled tasks", "scheduled_tasks"), ("Find service installations", "service_install"), ("Review registry changes", "registry"), ("Review process activity", "process_tree")]
-    },
-    "Suspicious Network Connections": {
-        "description": "Investigate unusual ports, allowed or blocked connections and remote destinations.",
-        "fields": [("Source IP", "src_ip"), ("Destination IP", "dest_ip"), ("Host", "host")],
-        "steps": [("Review network connections", "network"), ("Review destination ports", "ports"), ("Find allowed firewall traffic", "firewall_allowed"), ("Find blocked firewall traffic", "firewall_blocked")]
-    },
-    "Web Application Attacks": {
-        "description": "Look for web scanning, injection attempts and suspicious HTTP requests.",
-        "fields": [("Source IP", "src_ip"), ("URL/path", "url"), ("Host", "host")],
-        "steps": [("Search SQL injection indicators", "sql_injection"), ("Search XSS indicators", "xss"), ("Find web scanning", "web_scanning"), ("Review web request scope", "web_scope")]
-    },
-    "Vulnerability Exploitation": {
-        "description": "Correlate security alerts and web or endpoint activity around suspected exploitation.",
-        "fields": [("Host", "host"), ("Source IP", "src_ip"), ("CVE", "cve")],
-        "steps": [("Find security alerts", "security_alerts"), ("Review web activity", "web"), ("Review endpoint activity", "endpoint"), ("Build event timeline", "timeline")]
-    },
-    "Data Access and File Theft": {
-        "description": "Investigate sensitive file access, unusual downloads and large file transfers.",
-        "fields": [("Username", "username"), ("Host", "host"), ("File path", "filepath")],
-        "steps": [("Review file access", "file_activity"), ("Find web downloads", "web_downloads"), ("Check outbound volume", "outbound_volume"), ("Build activity timeline", "timeline")]
-    },
-    "Endpoint Security Investigation": {
-        "description": "Review endpoint security alerts, processes, files and affected devices.",
-        "fields": [("Host", "host"), ("Username", "username"), ("File hash", "hash")],
-        "steps": [("Find endpoint alerts", "security_alerts"), ("Review process tree", "process_tree"), ("Search file hash", "file_hash"), ("Check affected hosts", "affected_hosts")]
+}
+
+SENTINEL_TABLES = (
+    "union isfuzzy=true SecurityEvent, DeviceLogonEvents, SigninLogs, "
+    "DeviceProcessEvents, DeviceNetworkEvents, DeviceFileEvents, "
+    "DeviceEvents, EmailEvents, UrlClickEvents, DnsEvents, CommonSecurityLog, "
+    "AuditLogs, AlertInfo"
+)
+
+# Fields that are matched as substrings when supplied by the user or used in predicates.
+SUBSTRING_FIELDS = {"command", "uri", "file", "domain", "url"}
+
+INPUTS = {
+    "user": ("Username / account", "Account name to investigate, e.g. j.smith"),
+    "src_ip": ("Source IP address", "IP address that initiated the activity"),
+    "dest_ip": ("Destination IP address", "Remote destination IP address"),
+    "host": ("Hostname", "Endpoint name, e.g. WS-014"),
+    "domain": ("Domain", "Domain or DNS name, e.g. example.test"),
+    "url": ("URL or URL fragment", "Full URL or a distinctive URL fragment"),
+    "sender": ("Sender email", "Email address shown as the sender"),
+    "recipient": ("Recipient email", "Mailbox that received the message"),
+    "file_hash": ("File hash", "SHA256 / MD5 hash from the alert"),
+    "process": ("Process name", "Executable name, e.g. powershell.exe"),
+    "command": ("Command text", "Suspicious command text or encoded argument"),
+    "port": ("Destination port", "Port number, e.g. 3389"),
+    "country": ("Expected country / location", "Known-good location to compare against"),
+    "app": ("Application name", "Application or cloud service"),
+    "subject": ("Email subject", "Exact or distinctive subject text"),
+    "file": ("File name / path", "File name or path fragment"),
+    "account": ("Target account", "Account being created or modified"),
+    "creator": ("Actor / creator account", "Account that performed the change"),
+    "group": ("Group name", "Security group name"),
+    "task": ("Scheduled task", "Task name or path"),
+    "service": ("Service name", "Windows service name"),
+    "registry": ("Registry path", "Registry key or value path"),
+    "severity": ("Severity", "Alert severity, e.g. High"),
+    "vendor": ("Security product", "EDR / firewall / security product"),
+    "protocol": ("Protocol", "Protocol such as tcp or udp"),
+    "method": ("HTTP method", "For example POST"),
+    "uri": ("URI path / pattern", "Web path or path fragment"),
+    "device": ("Device name", "Endpoint or device name"),
+}
+
+
+def _p(inputs=None, group=None, mode=None, event_codes=None, field_values=None,
+       command_terms=None, process_terms=None, uri_terms=None, file_terms=None,
+       text_terms=None, purpose=None, notes=None):
+    return {
+        "inputs": inputs or [],
+        "group": group or [],
+        "mode": mode or "records",
+        "event_codes": event_codes or [],
+        "field_values": field_values or {},
+        "command_terms": command_terms or [],
+        "process_terms": process_terms or [],
+        "uri_terms": uri_terms or [],
+        "file_terms": file_terms or [],
+        "text_terms": text_terms or [],
+        "purpose": purpose or "Search matching security events and return the relevant evidence.",
+        "notes": notes or "Confirm that the required data source is onboarded and the mapped fields exist.",
     }
+
+
+def step_profile(investigation, step):
+    s = step.lower()
+
+    # =================================================================
+    # BRUTE-FORCE ATTACK
+    # =================================================================
+    if "failed login" in s:
+        return _p(["user", "src_ip", "host"], ["user", "src_ip"], "aggregate",
+                  event_codes=["4625"],
+                  field_values={"status": ["failure", "failed"]},
+                  purpose="Find failed authentication attempts and count them by account and source IP.",
+                  notes="Event code 4625 filtered on the event_id field; status match covers identity-provider failure events too.")
+    if "targeted accounts" in s:
+        return _p(["src_ip"], ["user"], "aggregate",
+                  event_codes=["4625"],
+                  field_values={"status": ["failure", "failed"]},
+                  purpose="Show which accounts were targeted by the supplied source IP; counts help identify focused attacks.")
+    if "source ip" in s or "source ip addresses" in s:
+        return _p(["user"], ["src_ip"], "aggregate",
+                  event_codes=["4624", "4625"],
+                  field_values={"action": ["login", "logon", "signin"]},
+                  purpose="List source IP addresses used by the account, with event counts.")
+    if "successful logins after failures" in s:
+        return _p(["user", "src_ip"], ["user", "src_ip"], "correlation",
+                  event_codes=["4625", "4624"],
+                  purpose="Correlate failed and successful logons for the same account and source IP.",
+                  notes="Requires a successful logon AFTER the first failure and flags success_after_last_failure=yes when the success came after the failure burst. Still review raw context before escalation.")
+    if "successful logins" in s:
+        return _p(["user", "src_ip", "host"], ["user", "src_ip", "host"], "aggregate",
+                  event_codes=["4624"],
+                  field_values={"status": ["success", "successful"]},
+                  purpose="Find successful logons and show the account, source, and host.")
+    if "lockout" in s:
+        return _p(["user", "src_ip"], ["user"], "aggregate",
+                  event_codes=["4740"],
+                  text_terms=["lockout"],
+                  purpose="Find account lockouts and identify which accounts were locked.",
+                  notes="Windows 4740 filtered on event_id; 'lockout' text fallback covers non-Windows IDPs.")
+
+    # =================================================================
+    # COMPROMISED ACCOUNT
+    # =================================================================
+    if "login history" in s:
+        return _p(["user", "src_ip", "host"], ["user", "src_ip", "host"], "records",
+                  event_codes=["4624", "4625"],
+                  field_values={"action": ["login", "logon", "signin"]},
+                  purpose="Show authentication history for the supplied account, including source and host.")
+    if "unusual login locations" in s:
+        return _p(["user", "country", "src_ip"], ["user", "country", "src_ip"], "aggregate",
+                  event_codes=["4624"],
+                  field_values={"action": ["login", "signin"]},
+                  purpose="Group the account's logins by country and source IP so unexpected locations stand out.",
+                  notes="Geo-location fields require identity or enrichment data; this query does not calculate impossible travel by itself.")
+    if "mfa" in s:
+        return _p(["user", "app", "src_ip"], ["user", "action", "status"], "aggregate",
+                  field_values={"action": ["mfa", "authentication", "challenge"]},
+                  text_terms=["mfa", "multi-factor"],
+                  purpose="Review MFA prompts, results, and related account activity.",
+                  notes="MFA event names depend on the identity provider; adjust field_values and text_terms to match.")
+    if "account changes" in s:
+        return _p(["account", "creator", "user"], ["account", "creator", "action"], "records",
+                  event_codes=["4720", "4722", "4724", "4725", "4726", "4738", "4740"],
+                  field_values={"action": ["account", "changed", "modified", "created", "deleted"]},
+                  purpose="Find account enablement, reset, creation, deletion and modification events.")
+    if "affected hosts" in s:
+        return _p(["user", "src_ip", "dest_ip", "domain", "file_hash", "sender"], ["host"], "aggregate",
+                  purpose="Search all events matching the supplied indicator and group results by hostname to identify affected endpoints.",
+                  notes="This is a pivot: the indicator filters matching activity; hostname is the result grouping. Completeness depends on onboarded logs.")
+
+    # =================================================================
+    # PHISHING EMAIL
+    # =================================================================
+    if "sender" in s:
+        return _p(["sender", "subject"], ["sender"], "aggregate",
+                  text_terms=["email", "smtp"],
+                  purpose="Find email activity from the supplied sender.")
+    if "matching messages" in s:
+        return _p(["sender", "subject", "url"], ["sender", "recipient", "subject"], "records",
+                  text_terms=["email", "smtp"],
+                  purpose="Return messages matching the sender, subject, or URL clues.")
+    if "recipients" in s:
+        return _p(["sender", "subject"], ["recipient"], "aggregate",
+                  text_terms=["email", "smtp"],
+                  purpose="List recipients who received matching messages.")
+    if "url activity" in s:
+        return _p(["url", "domain", "user", "recipient"], ["url", "user"], "records",
+                  field_values={"action": ["click", "clicked", "open", "opened"]},
+                  text_terms=["url", "web"],
+                  purpose="Find URL clicks or web requests related to the phishing indicator.")
+    if "related endpoint" in s:
+        return _p(["user", "host", "file_hash", "domain", "url"], ["host", "user", "process"], "records",
+                  text_terms=["process", "network", "file"],
+                  purpose="Pivot from the affected user or phishing indicator into endpoint process and network telemetry.")
+
+    # =================================================================
+    # MALICIOUS POWERSHELL
+    # =================================================================
+    if "powershell executions" in s:
+        return _p(["user", "host", "process"], ["host", "user", "process"], "aggregate",
+                  process_terms=["powershell.exe", "pwsh.exe", "powershell_ise.exe"],
+                  purpose="Find PowerShell process executions and count them by host, user, and process.")
+    if "suspicious commands" in s:
+        return _p(["user", "host", "command"], ["host", "user", "process"], "records",
+                  process_terms=["powershell.exe", "pwsh.exe", "cmd.exe"],
+                  command_terms=["iex", "invoke-expression", "downloadstring", "frombase64",
+                                 "bypass", "-w hidden", "-nop", "-noprofile", "encodedcommand"],
+                  purpose="Search process command lines for common PowerShell abuse patterns.")
+    if "encoded commands" in s:
+        return _p(["user", "host"], ["host", "user", "process"], "records",
+                  command_terms=["-enc", "-encodedcommand", "frombase64string", "frombase64"],
+                  purpose="Find common encoded PowerShell command indicators.",
+                  notes="Encoded-command strings are suspicious indicators, not automatic proof of malicious activity.")
+    if "process trees" in s:
+        return _p(["host", "user", "process", "command"], ["host", "process", "parent_process"], "records",
+                  process_terms=["powershell.exe", "pwsh.exe", "cmd.exe", "wmic.exe", "rundll32.exe"],
+                  purpose="Return process and parent-process evidence to reconstruct process relationships.",
+                  notes="A true process tree requires process GUID / parent-process identifiers. This query shows available parent-child fields.")
+    if "script-block" in s:
+        return _p(["user", "host", "command"], ["host", "user"], "records",
+                  event_codes=["4104"],
+                  purpose="Find PowerShell script-block logging events.")
+
+    # =================================================================
+    # MALWARE INFECTION
+    # =================================================================
+    if "endpoint security alerts" in s or "security alerts" in s:
+        return _p(["host", "user", "severity", "vendor", "file_hash"], ["host", "severity", "vendor"], "aggregate",
+                  field_values={"severity": ["high", "critical", "medium"]},
+                  text_terms=["alert", "detection", "threat", "malware"],
+                  purpose="Find endpoint/security alerts and summarize them by host, severity, and product.")
+    if "file hashes" in s:
+        return _p(["file_hash", "host", "user"], ["file_hash", "host"], "aggregate",
+                  text_terms=["hash", "file"],
+                  purpose="Search for the supplied file hash and show where it appeared.")
+    if "process activity" in s:
+        return _p(["host", "user", "process", "command", "file_hash"], ["host", "user", "process"], "records",
+                  purpose="Review process executions matching the supplied host, account, executable, or command.")
+    if "affected hosts" in s:
+        return _p(["user", "src_ip", "dest_ip", "domain", "file_hash", "sender"], ["host"], "aggregate",
+                  purpose="Search all events matching the supplied indicator and group results by hostname to identify affected endpoints.",
+                  notes="This is a pivot: the indicator filters matching activity; hostname is the result grouping. Completeness depends on onboarded logs.")
+    if "event timeline" in s:
+        return _p(["host", "user", "src_ip", "dest_ip", "file_hash", "domain"], ["time"], "timeline",
+                  purpose="Build a chronological event view for the supplied host, account, or indicator.",
+                  notes="A timeline is only complete for the data sources and fields available in the selected SIEM.")
+
+    # =================================================================
+    # SUSPICIOUS DNS TRAFFIC
+    # =================================================================
+    if "dns quer" in s:
+        return _p(["domain", "host", "user", "src_ip"], ["domain", "src_ip"], "records",
+                  text_terms=["dns", "query"],
+                  purpose="Find DNS requests matching the domain or originating from the supplied endpoint.")
+    if "frequently queried domains" in s:
+        return _p(["host", "user", "src_ip"], ["domain"], "aggregate",
+                  text_terms=["dns"],
+                  purpose="Rank queried domains by request count to identify unusually frequent lookups.")
+    if "nxdomain" in s:
+        return _p(["domain", "host", "src_ip"], ["domain", "src_ip"], "aggregate",
+                  field_values={"response": ["nxdomain", "nx", "3", "name_error", "servfail"]},
+                  text_terms=["nxdomain", "name_error"],
+                  purpose="Find failed DNS lookups and group them by domain and source.")
+    if "dns query frequency" in s:
+        return _p(["domain", "host", "src_ip"], ["domain", "src_ip"], "timeseries",
+                  text_terms=["dns"],
+                  purpose="Count DNS requests over time by domain and source to expose bursts or beacon-like patterns.")
+
+    # =================================================================
+    # COMMAND-AND-CONTROL ACTIVITY
+    # =================================================================
+    if "outbound network" in s:
+        return _p(["host", "user", "dest_ip", "domain", "port", "protocol"], ["host", "dest_ip", "port"], "records",
+                  field_values={"action": ["allow", "allowed", "accept", "outbound", "established"]},
+                  text_terms=["network", "outbound"],
+                  purpose="Review outbound connections from the supplied endpoint or to the supplied destination.")
+    if "repeated connections" in s:
+        return _p(["host", "dest_ip", "domain", "port"], ["host", "dest_ip", "port"], "aggregate",
+                  field_values={"action": ["allow", "allowed", "accept", "established", "connection"]},
+                  text_terms=["network", "connection"],
+                  purpose="Count repeated connections by host and destination to identify recurring communication.")
+    if "destination ip" in s:
+        return _p(["host", "user", "domain", "dest_ip"], ["dest_ip", "port"], "aggregate",
+                  field_values={"action": ["allow", "allowed", "accept", "established", "connection"]},
+                  text_terms=["network", "connection"],
+                  purpose="Identify remote destinations and ports contacted by the selected host or account.")
+    if "correlate endpoint" in s:
+        return _p(["host", "user", "dest_ip", "domain", "file_hash"], ["host", "user", "process"], "records",
+                  text_terms=["process", "network"],
+                  purpose="Correlate endpoint process activity with the supplied network indicator.")
+
+    # =================================================================
+    # LATERAL MOVEMENT
+    # =================================================================
+    if "remote logins" in s:
+        return _p(["user", "host", "src_ip"], ["user", "host", "src_ip"], "aggregate",
+                  event_codes=["4624"],
+                  field_values={"action": ["remote", "network", "logon", "type3", "type10"]},
+                  purpose="Find remote interactive/network logons and identify source-to-destination hosts.")
+    if "smb activity" in s:
+        return _p(["host", "user", "src_ip", "dest_ip"], ["host", "dest_ip", "user"], "aggregate",
+                  event_codes=["5140", "5145"],
+                  field_values={"port": ["445"]},
+                  text_terms=["smb"],
+                  purpose="Review SMB file-share access and network activity.")
+    if "rdp activity" in s:
+        return _p(["host", "user", "src_ip"], ["host", "src_ip", "user"], "aggregate",
+                  event_codes=["4624"],
+                  field_values={"port": ["3389"]},
+                  text_terms=["rdp", "remoteinteractive", "type10"],
+                  purpose="Review Remote Desktop logons and connections.")
+    if "remote execution" in s:
+        return _p(["host", "user", "process", "command", "dest_ip"], ["host", "user", "process"], "records",
+                  process_terms=["psexec.exe", "psexesvc.exe", "wmic.exe", "winrm.exe", "sc.exe"],
+                  command_terms=["psexec", "wmic", "winrm", "sc create", "sc start"],
+                  purpose="Search for common remote-execution tools and related process events.")
+    if "host timeline" in s:
+        return _p(["host", "user", "src_ip", "dest_ip", "file_hash", "domain"], ["time"], "timeline",
+                  purpose="Build a chronological host-event view for the supplied host or account.",
+                  notes="A timeline is only complete for the data sources and fields available in the selected SIEM.")
+
+    # =================================================================
+    # PRIVILEGE ESCALATION
+    # =================================================================
+    if "privileged logins" in s:
+        return _p(["user", "host", "src_ip"], ["user", "host"], "aggregate",
+                  event_codes=["4672"],
+                  purpose="Find logons associated with special privileges (Windows 4672).",
+                  notes="Validate privileged-account lists in your environment; a username containing 'admin' is not sufficient proof.")
+    if "group membership" in s:
+        return _p(["user", "account", "creator", "group"], ["account", "group", "creator"], "records",
+                  event_codes=["4728", "4732", "4756", "4757"],
+                  purpose="Identify group membership additions or removals and the actor.")
+    if "privilege-related" in s:
+        return _p(["user", "host"], ["user", "action"], "aggregate",
+                  event_codes=["4672", "4673", "4674"],
+                  purpose="Review privilege-use events for the account.")
+    if "account changes" in s:
+        return _p(["account", "creator", "user"], ["account", "creator", "action"], "records",
+                  event_codes=["4720", "4722", "4724", "4725", "4726", "4738", "4740"],
+                  purpose="Find account enablement, reset, and modification events.")
+
+    # =================================================================
+    # DATA EXFILTRATION
+    # =================================================================
+    if "high outbound data" in s or "outbound data volume" in s:
+        return _p(["host", "user", "dest_ip", "domain"], ["host", "user", "dest_ip"], "sum",
+                  field_values={"action": ["allow", "allowed", "accept", "outbound", "established"]},
+                  purpose="Sum outbound bytes by host, user, and destination to identify large transfers.",
+                  notes="The bytes-out field and direction semantics must be verified for your network sensor. Splunk output coerces to numeric.")
+    if "web uploads" in s:
+        return _p(["host", "user", "domain", "url"], ["host", "user", "domain"], "aggregate",
+                  field_values={"method": ["post", "put", "patch"]},
+                  text_terms=["upload"],
+                  purpose="Find likely web uploads and summarize them by user, host, and destination.")
+    if "usb activity" in s:
+        return _p(["host", "user", "device"], ["host", "user", "device"], "records",
+                  event_codes=["2003", "2004", "2100", "2102", "6416"],
+                  text_terms=["usb", "removable", "device"],
+                  purpose="Find removable-media connection and usage events.")
+    if "activity timeline" in s:
+        return _p(["host", "user", "src_ip", "dest_ip", "file_hash", "domain"], ["time"], "timeline",
+                  purpose="Build a chronological activity view for the supplied host, account, or indicator.",
+                  notes="A timeline is only complete for the data sources and fields available in the selected SIEM.")
+
+    # =================================================================
+    # RANSOMWARE ACTIVITY
+    # =================================================================
+    if "mass file changes" in s:
+        return _p(["host", "user", "file"], ["host", "user", "file"], "aggregate",
+                  field_values={"action": ["create", "write", "modify", "delete", "rename", "close"]},
+                  purpose="Count file modifications by host, user, and file to surface unusually high activity.")
+    if "ransom-note" in s:
+        return _p(["host", "file", "user"], ["host", "file"], "records",
+                  file_terms=["readme", "ransom", "decrypt", "recover", "restore", "how_to", "how-to", "unlock"],
+                  purpose="Search file events and names for common ransom-note terms.",
+                  notes="File-name matching is case-insensitive on substring; false positives possible with legitimate README files.")
+    if "backup activity" in s:
+        return _p(["host", "user", "process"], ["host", "user", "process"], "records",
+                  process_terms=["vssadmin.exe", "wbadmin.exe", "bcdedit.exe", "wmic.exe"],
+                  command_terms=["vssadmin", "wbadmin", "shadowcopy", "delete shadows", "bcdedit"],
+                  purpose="Review backup and shadow-copy related commands or events.")
+    if "suspicious processes" in s:
+        return _p(["host", "user", "process", "command", "file_hash"], ["host", "user", "process"], "records",
+                  purpose="Review process executions matching the supplied host, account, executable, or command.")
+    if "endpoint security alerts" in s:
+        return _p(["host", "user", "severity", "vendor", "file_hash"], ["host", "severity", "vendor"], "aggregate",
+                  field_values={"severity": ["high", "critical", "medium"]},
+                  text_terms=["alert", "detection", "threat", "ransom"],
+                  purpose="Find endpoint/security alerts and summarize them by host, severity, and product.")
+
+    # =================================================================
+    # SUSPICIOUS LOGIN ACTIVITY
+    # =================================================================
+    if "login history" in s:
+        return _p(["user", "src_ip", "host"], ["user", "src_ip", "host"], "records",
+                  event_codes=["4624", "4625"],
+                  field_values={"action": ["login", "logon", "signin"]},
+                  purpose="Show authentication history for the supplied account, including source and host.")
+    if "unusual login times" in s:
+        return _p(["user"], ["user", "time"], "timeline",
+                  event_codes=["4624"],
+                  purpose="Show the account's login timestamps to compare with its normal working hours.")
+    if "source ip addresses" in s:
+        return _p(["user"], ["src_ip"], "aggregate",
+                  event_codes=["4624", "4625"],
+                  field_values={"action": ["login", "logon", "signin"]},
+                  purpose="List source IP addresses used by the account, with event counts.")
+    if "password changes" in s:
+        return _p(["user", "src_ip"], ["user", "action"], "records",
+                  event_codes=["4723", "4724"],
+                  field_values={"action": ["password", "change", "reset"]},
+                  purpose="Find password change or reset events for the account.")
+
+    # =================================================================
+    # INSIDER THREAT
+    # =================================================================
+    if "review user activity" in s:
+        return _p(["user", "host"], ["user", "action", "host"], "aggregate",
+                  purpose="Summarize the supplied user's activity by action and host.")
+    if "review file activity" in s:
+        return _p(["host", "user", "file", "file_hash"], ["host", "user", "file"], "records",
+                  field_values={"action": ["create", "write", "modify", "delete", "read", "access"]},
+                  purpose="Review file access and modification events for the supplied user or endpoint.")
+    if "outbound data volume" in s:
+        return _p(["host", "user", "dest_ip", "domain"], ["host", "user", "dest_ip"], "sum",
+                  field_values={"action": ["allow", "allowed", "accept", "outbound", "established"]},
+                  purpose="Sum outbound bytes by host, user, and destination to identify large transfers.",
+                  notes="The bytes-out field and direction semantics must be verified for your network sensor. Splunk output coerces to numeric.")
+    if "usb activity" in s:
+        return _p(["host", "user", "device"], ["host", "user", "device"], "records",
+                  event_codes=["2003", "2004", "2100", "2102", "6416"],
+                  text_terms=["usb", "removable", "device"],
+                  purpose="Find removable-media connection and usage events.")
+
+    # =================================================================
+    # ACCOUNT CREATION AND MODIFICATION
+    # =================================================================
+    if "account creation" in s:
+        return _p(["account", "creator", "host"], ["account", "creator"], "records",
+                  event_codes=["4720"],
+                  purpose="Find new account creation events and the account that performed the creation.")
+    if "account changes" in s:
+        return _p(["account", "creator", "user"], ["account", "creator", "action"], "records",
+                  event_codes=["4722", "4724", "4725", "4726", "4738", "4740"],
+                  purpose="Find account enablement, reset, and modification events.")
+    if "account creator" in s:
+        return _p(["account", "host"], ["creator", "account"], "aggregate",
+                  event_codes=["4720"],
+                  purpose="Show who created the specified account.")
+    if "group membership" in s:
+        return _p(["user", "account", "creator", "group"], ["account", "group", "creator"], "records",
+                  event_codes=["4728", "4732", "4756", "4757"],
+                  purpose="Identify group membership additions or removals and the actor.")
+
+    # =================================================================
+    # PERSISTENCE MECHANISMS
+    # =================================================================
+    if "scheduled-task" in s:
+        return _p(["host", "user", "task", "command"], ["host", "user", "task"], "records",
+                  event_codes=["4698", "106", "200"],
+                  command_terms=["schtasks", "task scheduler"],
+                  purpose="Find scheduled-task creation and modification events.")
+    if "service installations" in s:
+        return _p(["host", "user", "service", "process"], ["host", "user", "service"], "records",
+                  event_codes=["7045", "4697"],
+                  purpose="Find new Windows service installation events.")
+    if "registry changes" in s:
+        return _p(["host", "user", "registry"], ["host", "user", "registry"], "records",
+                  event_codes=["4657"],
+                  command_terms=["reg add", "reg delete", "reg edit"],
+                  process_terms=["reg.exe"],
+                  purpose="Review registry modification events and registry-related process activity.")
+    if "process activity" in s:
+        return _p(["host", "user", "process", "command", "file_hash"], ["host", "user", "process"], "records",
+                  purpose="Review process executions matching the supplied host, account, executable, or command.")
+
+    # =================================================================
+    # SUSPICIOUS NETWORK CONNECTIONS
+    # =================================================================
+    if "network connections" in s:
+        return _p(["host", "user", "dest_ip", "domain", "port", "protocol"], ["host", "dest_ip", "port"], "records",
+                  field_values={"action": ["allow", "allowed", "accept", "block", "blocked", "deny", "drop", "established"]},
+                  purpose="Review outbound connections from the supplied endpoint or to the supplied destination.")
+    if "destination ports" in s:
+        return _p(["host", "user", "domain", "dest_ip"], ["dest_ip", "port"], "aggregate",
+                  text_terms=["network", "connection"],
+                  purpose="Identify remote destinations and ports contacted by the selected host or account.")
+    if "allowed firewall" in s:
+        return _p(["src_ip", "dest_ip", "port", "protocol", "host"], ["src_ip", "dest_ip", "port"], "aggregate",
+                  field_values={"action": ["allow", "allowed", "accept", "permit"]},
+                  purpose="Find firewall-allowed traffic matching the supplied network details.")
+    if "blocked firewall" in s:
+        return _p(["src_ip", "dest_ip", "port", "protocol", "host"], ["src_ip", "dest_ip", "port"], "aggregate",
+                  field_values={"action": ["block", "blocked", "deny", "drop", "reject"]},
+                  purpose="Find firewall-blocked traffic matching the supplied network details.")
+
+    # =================================================================
+    # WEB APPLICATION ATTACKS
+    # =================================================================
+    if "sql injection" in s:
+        return _p(["domain", "uri", "host", "src_ip"], ["src_ip", "uri"], "records",
+                  uri_terms=["union select", "or 1=1", "' or '1'='1", "information_schema",
+                             "sleep(", "benchmark(", "concat(", "waitfor delay"],
+                  purpose="Search web request fields for common SQL injection indicators.",
+                  notes="URI substring match is case-insensitive; obfuscated payloads may not be caught by these indicators.")
+    if "xss" in s:
+        return _p(["domain", "uri", "host", "src_ip"], ["src_ip", "uri"], "records",
+                  uri_terms=["<script", "javascript:", "onerror=", "onload=", "alert("],
+                  purpose="Search web requests for common cross-site scripting indicators.")
+    if "web scanning" in s:
+        return _p(["src_ip", "domain", "uri", "response"], ["src_ip", "uri"], "aggregate",
+                  field_values={"response": ["404", "403"]},
+                  text_terms=["scanner", "scan", "probe", "nikto", "nmap"],
+                  purpose="Group web requests by source and URI to identify broad scanning patterns.")
+    if "web request scope" in s:
+        return _p(["src_ip", "domain", "uri", "method", "response"], ["src_ip", "domain", "uri", "method"], "aggregate",
+                  field_values={"method": ["get", "post", "put", "delete", "patch", "head", "options"]},
+                  purpose="Map the web request scope for the supplied source, host, or URI.")
+
+    # =================================================================
+    # VULNERABILITY EXPLOITATION
+    # =================================================================
+    if "vulnerability/security alerts" in s or "security alerts" in s:
+        return _p(["host", "user", "severity", "vendor", "file_hash"], ["host", "severity", "vendor"], "aggregate",
+                  field_values={"severity": ["high", "critical", "medium"]},
+                  text_terms=["alert", "detection", "vulnerability", "exploit", "cve"],
+                  purpose="Find vulnerability/security alerts and summarize them by host, severity, and product.")
+    if "review web activity" in s:
+        return _p(["host", "user", "domain", "url", "uri", "src_ip"], ["host", "user", "domain"], "records",
+                  field_values={"method": ["get", "post", "put", "delete", "patch"]},
+                  purpose="Review web activity associated with the supplied endpoint, account, or indicator.")
+    if "review endpoint activity" in s:
+        return _p(["host", "user", "process", "command", "file_hash"], ["host", "user", "process"], "records",
+                  purpose="Review process executions matching the supplied host, account, executable, or command.")
+    if "event timeline" in s:
+        return _p(["host", "user", "src_ip", "dest_ip", "file_hash", "domain"], ["time"], "timeline",
+                  purpose="Build a chronological event view for the supplied host, account, or indicator.",
+                  notes="A timeline is only complete for the data sources and fields available in the selected SIEM.")
+
+    # =================================================================
+    # DATA ACCESS AND FILE THEFT
+    # =================================================================
+    if "review file access" in s:
+        return _p(["host", "user", "file", "file_hash"], ["host", "user", "file"], "records",
+                  field_values={"action": ["read", "open", "access", "download"]},
+                  purpose="Review file access events for the supplied user or endpoint.")
+    if "web downloads" in s:
+        return _p(["host", "user", "domain", "url", "file"], ["host", "user", "domain"], "records",
+                  field_values={"method": ["get"]},
+                  text_terms=["download"],
+                  purpose="Find web download activity associated with the supplied host or account.")
+    if "outbound data volume" in s:
+        return _p(["host", "user", "dest_ip", "domain"], ["host", "user", "dest_ip"], "sum",
+                  field_values={"action": ["allow", "allowed", "accept", "outbound", "established"]},
+                  purpose="Sum outbound bytes by host, user, and destination to identify large transfers.",
+                  notes="The bytes-out field and direction semantics must be verified for your network sensor. Splunk output coerces to numeric.")
+    if "activity timeline" in s:
+        return _p(["host", "user", "src_ip", "dest_ip", "file_hash", "domain"], ["time"], "timeline",
+                  purpose="Build a chronological activity view for the supplied host, account, or indicator.",
+                  notes="A timeline is only complete for the data sources and fields available in the selected SIEM.")
+
+    # =================================================================
+    # ENDPOINT SECURITY INVESTIGATION
+    # =================================================================
+    if "endpoint security alerts" in s:
+        return _p(["host", "user", "severity", "vendor", "file_hash"], ["host", "severity", "vendor"], "aggregate",
+                  field_values={"severity": ["high", "critical", "medium"]},
+                  text_terms=["alert", "detection", "threat", "malware", "virus"],
+                  purpose="Find endpoint/security alerts and summarize them by host, severity, and product.")
+    if "process trees" in s:
+        return _p(["host", "user", "process", "command"], ["host", "process", "parent_process"], "records",
+                  process_terms=["powershell.exe", "pwsh.exe", "cmd.exe", "wmic.exe", "rundll32.exe", "regsvr32.exe"],
+                  purpose="Return process and parent-process evidence to reconstruct process relationships.",
+                  notes="A true process tree requires process GUID / parent-process identifiers. This query shows available parent-child fields.")
+    if "file hashes" in s:
+        return _p(["file_hash", "host", "user"], ["file_hash", "host"], "aggregate",
+                  text_terms=["hash", "file"],
+                  purpose="Search for the supplied file hash and show where it appeared.")
+    if "affected hosts" in s:
+        return _p(["user", "src_ip", "dest_ip", "domain", "file_hash", "sender"], ["host"], "aggregate",
+                  purpose="Search all events matching the supplied indicator and group results by hostname to identify affected endpoints.",
+                  notes="This is a pivot: the indicator filters matching activity; hostname is the result grouping. Completeness depends on onboarded logs.")
+
+    # Fallback
+    return _p(["host", "user", "src_ip", "dest_ip"], ["host", "user"], "records",
+              purpose="Search the selected investigation's relevant event records. Add an indicator to narrow the search.")
+
+
+PROFILES = {
+    (inv, step): step_profile(inv, step)
+    for inv, steps in INVESTIGATIONS.items() for step in steps
 }
 
-INTENT_INFO = {
-    "failed_login": ("Failed authentication attempts", "Find repeated failed sign-ins that may indicate password guessing."),
-    "targeted_users": ("Accounts receiving failures", "Identify which user accounts are being targeted."),
-    "source_ips": ("Source IP addresses", "Find the systems or addresses generating the sign-in attempts."),
-    "successful_login": ("Successful sign-ins", "Check whether any authentication succeeded during the investigation."),
-    "success_after_failure": ("Success after repeated failures", "Look for a successful sign-in after failed attempts from the same source or account."),
-    "account_lockout": ("Account lockouts", "Check whether repeated failures caused accounts to become locked."),
-    "login_history": ("User sign-in history", "Build a baseline of the account's recent sign-in activity."),
-    "login_locations": ("Sign-in locations", "Spot unusual source locations or addresses."),
-    "mfa": ("MFA activity", "Review multi-factor authentication events for unexpected approvals or failures."),
-    "account_changes": ("Account changes", "Find changes to account properties or permissions."),
-    "affected_hosts": ("Affected endpoints", "Identify endpoints associated with the account or indicator."),
-    "email_sender": ("Email sender", "Find messages associated with the supplied sender address."),
-    "email_message": ("Email subject or message", "Locate the message using its subject or message identifier."),
-    "email_recipients": ("Email recipients", "Identify users who received the suspicious message."),
-    "url_activity": ("URL activity", "Check whether users or endpoints accessed the supplied URL or domain."),
-    "endpoint": ("Related endpoint events", "Correlate the investigation with endpoint activity."),
-    "powershell": ("PowerShell execution", "Find PowerShell process execution on endpoints."),
-    "suspicious_commands": ("Suspicious command patterns", "Search command lines for common suspicious PowerShell behaviours."),
-    "encoded_commands": ("Encoded PowerShell", "Find encoded-command usage that may hide command content."),
-    "process_tree": ("Process relationships", "Review parent and child process activity around the event."),
-    "script_blocks": ("PowerShell script blocks", "Review script-block logging for commands executed by PowerShell."),
-    "security_alerts": ("Security alerts", "Find endpoint or SIEM detections related to the investigation."),
-    "file_hash": ("File hash", "Search telemetry for the supplied file hash."),
-    "dns": ("DNS queries", "Find DNS requests and their associated clients."),
-    "top_domains": ("Frequently queried domains", "Identify domains with unusually high query counts."),
-    "nxdomain": ("Failed DNS lookups", "Find NXDOMAIN responses, which can reveal mistyped or suspicious domains."),
-    "dns_frequency": ("DNS query frequency", "Identify hosts making unusually frequent DNS requests."),
-    "network": ("Network traffic", "Review network connection events in the selected time range."),
-    "connection_frequency": ("Repeated connections", "Find destinations receiving frequent connections."),
-    "destinations": ("Destination addresses", "Identify remote IPs or domains contacted by the host."),
-    "remote_logins": ("Remote logons", "Find remote authentication events that may indicate lateral movement."),
-    "smb": ("SMB activity", "Review file-sharing connections between systems."),
-    "rdp": ("RDP activity", "Review Remote Desktop connections."),
-    "remote_execution": ("Remote execution", "Search for tools or events associated with remote command execution."),
-    "privileged_logins": ("Privileged logons", "Identify logons using privileged accounts."),
-    "group_changes": ("Group membership changes", "Find additions or removals from security groups."),
-    "privilege_events": ("Privilege-related events", "Review events that indicate elevated privileges were used."),
-    "account_creation": ("New account creation", "Find newly created user accounts."),
-    "account_creator": ("Account creator", "Identify the account or actor that created the target account."),
-    "outbound_volume": ("Outbound data volume", "Find unusually large outbound transfers."),
-    "web_uploads": ("Web uploads", "Review upload activity that could indicate data leaving the environment."),
-    "usb": ("USB device activity", "Review removable-media connection and file-copy events."),
-    "mass_file_changes": ("Mass file changes", "Find rapid or large numbers of file modifications."),
-    "ransom_notes": ("Ransom-note indicators", "Search file events for common ransom-note names or extensions."),
-    "backup": ("Backup activity", "Review backup deletion, modification or service activity."),
-    "login_times": ("Login timing", "Identify sign-ins outside expected working hours."),
-    "password_changes": ("Password changes", "Find password-change and reset events."),
-    "scheduled_tasks": ("Scheduled task creation", "Find newly registered scheduled tasks."),
-    "service_install": ("Service installation", "Find newly installed services that may provide persistence."),
-    "registry": ("Registry changes", "Review registry modifications associated with persistence."),
-    "ports": ("Destination ports", "Identify unusual or unexpected network ports."),
-    "firewall_allowed": ("Allowed firewall traffic", "Review connections permitted by firewall policy."),
-    "firewall_blocked": ("Blocked firewall traffic", "Review connections denied by firewall policy."),
-    "sql_injection": ("SQL injection patterns", "Search web requests for common SQL injection indicators."),
-    "xss": ("Cross-site scripting patterns", "Search web requests for common XSS indicators."),
-    "web_scanning": ("Web scanning", "Find repeated requests or paths associated with web vulnerability scanning."),
-    "web_scope": ("Web request scope", "Review web requests for the affected application or host."),
-    "web": ("Web activity", "Review HTTP activity associated with the affected system."),
-    "file_activity": ("File activity", "Review file creation, modification, access and deletion events."),
-    "web_downloads": ("Web downloads", "Find downloads that may be related to data theft or malware delivery."),
-    "timeline": ("Event timeline", "Place related events in time order to understand what happened.")
-}
 
-FIELD_MAPS = {
-    "Splunk SPL": {"time":"_time", "username":"user", "src_ip":"src_ip", "dest_ip":"dest_ip", "host":"host", "domain":"query", "sender":"sender", "recipient":"recipient", "subject":"subject", "url":"url", "process":"process_name", "hash":"file_hash", "filename":"file_name", "filepath":"file_path", "actor":"src_user", "cve":"cve"},
-    "Microsoft Sentinel KQL": {"time":"TimeGenerated", "username":"AccountName", "src_ip":"IpAddress", "dest_ip":"DestinationIp", "host":"Computer", "domain":"Name", "sender":"SenderFromAddress", "recipient":"RecipientEmailAddress", "subject":"Subject", "url":"Url", "process":"ProcessCommandLine", "hash":"SHA256", "filename":"FileName", "filepath":"FolderPath", "actor":"InitiatingProcessAccountName", "cve":"CVE"},
-    "Elastic ES|QL": {"time":"@timestamp", "username":"user.name", "src_ip":"source.ip", "dest_ip":"destination.ip", "host":"host.name", "domain":"dns.question.name", "sender":"email.from.address", "recipient":"email.to.address", "subject":"email.subject", "url":"url.original", "process":"process.command_line", "hash":"file.hash.sha256", "filename":"file.name", "filepath":"file.path", "actor":"user.name", "cve":"vulnerability.id"},
-    "Elasticsearch Query DSL": {"time":"@timestamp", "username":"user.name", "src_ip":"source.ip", "dest_ip":"destination.ip", "host":"host.name", "domain":"dns.question.name", "sender":"email.from.address", "recipient":"email.to.address", "subject":"email.subject", "url":"url.original", "process":"process.command_line", "hash":"file.hash.sha256", "filename":"file.name", "filepath":"file.path", "actor":"user.name", "cve":"vulnerability.id"},
-    "Kibana KQL": {"time":"@timestamp", "username":"user.name", "src_ip":"source.ip", "dest_ip":"destination.ip", "host":"host.name", "domain":"dns.question.name", "sender":"email.from.address", "recipient":"email.to.address", "subject":"email.subject", "url":"url.original", "process":"process.command_line", "hash":"file.hash.sha256", "filename":"file.name", "filepath":"file.path", "actor":"user.name", "cve":"vulnerability.id"}
-}
-
-EVENT_IDS = {"failed_login":"4625", "successful_login":"4624", "account_lockout":"4740", "account_creation":"4720", "group_changes":"4732", "service_install":"7045", "scheduled_tasks":"4698"}
+def safe_value(value):
+    return str(value or "").strip()
 
 
-def safe(value):
-    return str(value).replace("\\", "\\\\").replace('"', '\\"')
+def spl_quote(value):
+    value = safe_value(value).replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + value + '"'
 
 
-def parse_time_range(value):
-    value = value.strip()
-    if not value or value.lower() in ("all time", "all"):
-        return None
-    m = re.fullmatch(r"(\d+)\s*(m|h|d)", value.lower())
-    if m:
-        amount = int(m.group(1))
-        unit = {"m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
-        return datetime.now(timezone.utc) - timedelta(**{unit: amount})
-    return None
+def kql_quote(value):
+    value = safe_value(value).replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + value + '"'
 
 
-def parse_custom_time_range(start_text, end_text):
-    """Parse analyst-entered times without assuming a country or timezone."""
-    start_text = start_text.strip()
-    end_text = end_text.strip()
-
-    if not start_text and not end_text:
-        return None, None
-    if not start_text or not end_text:
-        raise ValueError("Enter BOTH the custom start and custom end date/time.")
-
-    try:
-        start_value = datetime.strptime(start_text, DISPLAY_TIME_FORMAT)
-        end_value = datetime.strptime(end_text, DISPLAY_TIME_FORMAT)
-    except ValueError:
-        raise ValueError("Use this format for both fields: YYYY-MM-DD HH:MM (example: 2026-11-29 08:00).")
-
-    if end_value <= start_value:
-        raise ValueError("Custom end date/time must be later than custom start date/time.")
-
-    return start_value, end_value
+def esql_quote(value):
+    value = safe_value(value).replace("\\", "\\\\").replace("'", "\\'")
+    return "'" + value + "'"
 
 
-def iso_utc(value):
-    # Keep the analyst's entered clock time; do not apply a timezone conversion.
-    return value.strftime("%Y-%m-%dT%H:%M:%S")
-
-
-def build_query(platform, intent, values, time_range, index, custom_start=None, custom_end=None, mapping_override=None):
-    mapping = mapping_override or FIELD_MAPS[platform]
-    info = INTENT_INFO.get(intent, (intent.replace("_", " ").title(), "Review related events."))
-    field_terms = []
-    for key, val in values.items():
-        if val.strip() and key in mapping:
-            field_terms.append((mapping[key], val.strip()))
-
-    # A complete custom range takes priority over the relative range.
-    start = None if custom_start and custom_end else parse_time_range(time_range)
-    start_iso = iso_utc(custom_start) if custom_start else None
-    end_iso = iso_utc(custom_end) if custom_end else None
-
-    if platform == "Splunk SPL":
-        base = f"search index={index or 'main'}"
-        terms = [f'{field}="{safe(val)}"' for field, val in field_terms]
-        if intent == "failed_login":
-            terms.append('(EventCode=4625 OR EventID=4625)')
-        elif intent == "successful_login":
-            terms.append('(EventCode=4624 OR EventID=4624)')
-        elif intent == "account_lockout":
-            terms.append('(EventCode=4740 OR EventID=4740)')
-        elif intent == "account_creation":
-            terms.append('(EventCode=4720 OR EventID=4720)')
-        elif intent == "group_changes":
-            terms.append('(EventCode=4732 OR EventID=4732)')
-        elif intent == "service_install":
-            terms.append('(EventCode=7045 OR EventID=7045)')
-        elif intent == "scheduled_tasks":
-            terms.append('(EventCode=4698 OR EventID=4698)')
-        elif intent == "powershell":
-            terms.append('(EventCode=4103 OR EventCode=4104 OR process_name="*powershell*")')
-        elif intent == "encoded_commands":
-            terms.append('(CommandLine="*-enc*" OR CommandLine="*EncodedCommand*")')
-        elif intent == "nxdomain":
-            terms.append('(rcode="NXDOMAIN" OR reply_code="NXDOMAIN")')
-        elif intent == "sql_injection":
-            terms.append('(url="*UNION*" OR url="*SELECT*" OR url="* OR 1=1*")')
-        elif intent == "xss":
-            terms.append('(url="*<script*" OR url="*%3Cscript*")')
-        elif intent == "ransom_notes":
-            terms.append('(file_name="*README*" OR file_name="*DECRYPT*" OR file_name="*RECOVER*")')
-        elif intent == "mass_file_changes":
-            terms.append('(action="modified" OR action="created" OR EventType="FileModified")')
-        if terms:
-            base += " " + " ".join(terms)
-        if custom_start and custom_end:
-            base += f' earliest="{start_iso}" latest="{end_iso}"'
-        elif start:
-            base += f' earliest="{start.strftime("%Y-%m-%dT%H:%M:%S")}"'
-        return base + " | sort - _time"
-
-    if platform == "Microsoft Sentinel KQL":
-        table = "SecurityEvent"
-        if intent in ("dns", "top_domains", "nxdomain", "dns_frequency"):
-            table = "DnsEvents"
-        elif intent in ("email_sender", "email_message", "email_recipients", "url_activity"):
-            table = "EmailEvents"
-        elif intent in ("powershell", "encoded_commands", "process_tree", "suspicious_commands"):
-            table = "DeviceProcessEvents"
-        elif intent in ("security_alerts", "endpoint"):
-            table = "AlertInfo"
-        clauses = [f'{field} =~ "{safe(val)}"' for field, val in field_terms]
-        if intent == "failed_login":
-            clauses.append("EventID == 4625")
-        elif intent == "successful_login":
-            clauses.append("EventID == 4624")
-        elif intent == "account_lockout":
-            clauses.append("EventID == 4740")
-        elif intent == "account_creation":
-            clauses.append("EventID == 4720")
-        elif intent == "group_changes":
-            clauses.append("EventID == 4732")
-        elif intent == "powershell":
-            clauses.append('FileName has "powershell"')
-        elif intent == "encoded_commands":
-            clauses.append('ProcessCommandLine has_any ("-enc", "EncodedCommand")')
-        elif intent == "nxdomain":
-            clauses.append('ResponseCode == "NXDOMAIN"')
-        elif intent == "sql_injection":
-            clauses.append('Url has_any ("UNION", "SELECT", "1=1")')
-        elif intent == "xss":
-            clauses.append('Url has_any ("<script", "%3Cscript")')
-        query = table
-        if custom_start and custom_end:
-            query += f"\n| where TimeGenerated between (datetime({start_iso}) .. datetime({end_iso}))"
-        elif start:
-            query += f"\n| where TimeGenerated >= datetime({iso_utc(start)})"
-        if clauses:
-            query += "\n| where " + " and ".join(clauses)
-        return query + "\n| sort by TimeGenerated desc"
-
-    if platform == "Elastic ES|QL":
-        table = index or "logs-*"
-        clauses = [f'{field} == "{safe(val)}"' for field, val in field_terms]
-        if intent == "failed_login":
-            clauses.append('event.code == "4625"')
-        elif intent == "successful_login":
-            clauses.append('event.code == "4624"')
-        elif intent == "account_lockout":
-            clauses.append('event.code == "4740"')
-        elif intent == "powershell":
-            clauses.append('process.name == "powershell.exe"')
-        elif intent == "encoded_commands":
-            clauses.append('process.command_line LIKE "*-enc*"')
-        query = f"FROM {table}"
-        if custom_start and custom_end:
-            clauses.append(f'`@timestamp` >= "{start_iso}" AND `@timestamp` <= "{end_iso}"')
-        elif start:
-            clauses.append(f'`@timestamp` >= "{iso_utc(start)}"')
-        if clauses:
-            query += "\n| WHERE " + " AND ".join(clauses)
-        return query + "\n| SORT `@timestamp` DESC\n| LIMIT 500"
-
-    if platform == "Elasticsearch Query DSL":
-        must = [{"match": {field: val}} for field, val in field_terms]
-        if intent == "failed_login":
-            must.append({"term": {"event.code": "4625"}})
-        elif intent == "successful_login":
-            must.append({"term": {"event.code": "4624"}})
-        elif intent == "account_lockout":
-            must.append({"term": {"event.code": "4740"}})
-        elif intent == "powershell":
-            must.append({"wildcard": {"process.name": "*powershell*"}})
-        range_filter = {}
-        if custom_start and custom_end:
-            range_filter = {"gte": start_iso, "lte": end_iso}
-        elif start:
-            range_filter = {"gte": iso_utc(start)}
-        filters = list(must)
-        if range_filter:
-            filters.append({"range": {"@timestamp": range_filter}})
-        body = {"size": 500, "sort": [{"@timestamp": {"order": "desc"}}], "query": {"bool": {"filter": filters}}}
-        return f"GET {index or 'logs-*'}/_search\n" + json.dumps(body, indent=2)
-
-    # Kibana KQL has no native date-range syntax. Apply the same range
-    # using Kibana's global time picker; the range is recorded in the report.
-    clauses = [f'{field}: "{safe(val)}"' for field, val in field_terms]
-    if intent == "failed_login":
-        clauses.append('event.code: "4625"')
-    elif intent == "successful_login":
-        clauses.append('event.code: "4624"')
-    elif intent == "account_lockout":
-        clauses.append('event.code: "4740"')
-    elif intent == "powershell":
-        clauses.append('process.name: *powershell*')
-    elif intent == "encoded_commands":
-        clauses.append('process.command_line: *-enc*')
-    elif intent == "nxdomain":
-        clauses.append('dns.response_code: NXDOMAIN')
-    elif intent == "sql_injection":
-        clauses.append('url.original: (*UNION* or *SELECT* or *1=1*)')
-    elif intent == "xss":
-        clauses.append('url.original: (*<script* or *%3Cscript*)')
-    return " and ".join(clauses) if clauses else "*"
-
-
-class SIEMQueryAssistant(ctk.CTk):
-    def __init__(self):
-        super().__init__()
-        self.title("SOC Investigation Builder")
-        self.geometry("1180x930")
-        self.minsize(900, 680)
-        self.configure(fg_color=BG)
-
-        self.platform = tk.StringVar(value="Splunk SPL")
-        self.investigation = tk.StringVar(value="Brute-Force Attack")
-        self.time_range = tk.StringVar(value="24h")
-        self.index = tk.StringVar(value="windows")
-        self.custom_start = tk.StringVar()
-        self.custom_end = tk.StringVar()
-
-        self.step_vars = []
-        self.field_vars = {}
-        self.mapping_vars = {}
-        self.build_ui()
-        self.load_investigation()
-        self.refresh_queries()
-
-    def card(self, parent, title):
-        frame = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
-        frame.pack(fill="x", padx=18, pady=8)
-        ctk.CTkLabel(frame, text=title, text_color=TEXT, font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=16, pady=(12, 8))
-        return frame
-
-    def build_ui(self):
-        header = ctk.CTkFrame(self, fg_color=BG)
-        header.pack(fill="x", padx=22, pady=(16, 4))
-        ctk.CTkLabel(header, text="SOC Investigation Builder", font=ctk.CTkFont(size=26, weight="bold"), text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(header, text="Multi-platform SIEM query generation • Queries are generated locally and are not executed.", text_color=MUTED).pack(anchor="w", pady=(2, 0))
-
-        self.scroll = ctk.CTkScrollableFrame(self, fg_color=BG)
-        self.scroll.pack(fill="both", expand=True, padx=4, pady=4)
-
-        c = self.card(self.scroll, "1. SIEM platform")
-        ctk.CTkOptionMenu(c, variable=self.platform, values=list(FIELD_MAPS), command=self.on_platform_change, width=280).pack(anchor="w", padx=16, pady=(0, 12))
-
-        c = self.card(self.scroll, "2. Investigation")
-        ctk.CTkOptionMenu(c, variable=self.investigation, values=list(INVESTIGATIONS), command=lambda _: self.load_investigation(), width=330).pack(anchor="w", padx=16, pady=(0, 8))
-        self.description = ctk.CTkLabel(c, text="", text_color=MUTED, wraplength=1000, justify="left")
-        self.description.pack(anchor="w", padx=16, pady=(0, 12))
-
-        c = self.card(self.scroll, "3. Search settings")
-        row = ctk.CTkFrame(c, fg_color="transparent")
-        row.pack(fill="x", padx=12, pady=(0, 8))
-        ctk.CTkLabel(row, text="Relative time range:", text_color=TEXT).pack(side="left", padx=4)
-        ctk.CTkEntry(row, textvariable=self.time_range, width=120, placeholder_text="24h / 7d / all").pack(side="left", padx=6)
-        ctk.CTkLabel(row, text="Index / table:", text_color=TEXT).pack(side="left", padx=(18, 4))
-        ctk.CTkEntry(row, textvariable=self.index, width=180).pack(side="left", padx=6)
-
-        ctk.CTkLabel(c, text="Use 30m, 24h, 7d, 30d, or all time. If both custom fields are filled, the custom range takes priority.", text_color=MUTED, wraplength=1000, justify="left").pack(anchor="w", padx=16, pady=(0, 8))
-
-        custom = ctk.CTkFrame(c, fg_color="#111820", corner_radius=10, border_width=1, border_color=BORDER)
-        custom.pack(fill="x", padx=14, pady=(0, 12))
-        ctk.CTkLabel(custom, text="Custom Time Frame", text_color=ACCENT, font=ctk.CTkFont(size=14, weight="bold")).grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(10, 4))
-        ctk.CTkLabel(custom, text="Start date & time", text_color=TEXT).grid(row=1, column=0, sticky="w", padx=10, pady=(4, 2))
-        ctk.CTkLabel(custom, text="End date & time", text_color=TEXT).grid(row=1, column=1, sticky="w", padx=10, pady=(4, 2))
-        ctk.CTkEntry(custom, textvariable=self.custom_start, width=250, placeholder_text="2026-11-29 08:00").grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
-        ctk.CTkEntry(custom, textvariable=self.custom_end, width=250, placeholder_text="2026-11-30 18:00").grid(row=2, column=1, sticky="ew", padx=10, pady=(0, 8))
-        ctk.CTkLabel(custom, text="Format: YYYY-MM-DD HH:MM  |  Enter times in your SIEM time zone. Fill BOTH fields, or leave BOTH empty to use the relative range.", text_color=MUTED).grid(row=3, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 10))
-        custom.grid_columnconfigure(0, weight=1)
-        custom.grid_columnconfigure(1, weight=1)
-
-        c = self.card(self.scroll, "4. Optional investigation values")
-        self.fields_frame = ctk.CTkFrame(c, fg_color="transparent")
-        self.fields_frame.pack(fill="x", padx=12, pady=(0, 12))
-
-        c = self.card(self.scroll, "5. Investigation steps")
-        buttons = ctk.CTkFrame(c, fg_color="transparent")
-        buttons.pack(fill="x", padx=12, pady=(0, 6))
-        ctk.CTkButton(buttons, text="Select All", width=100, command=self.select_all).pack(side="left", padx=4)
-        ctk.CTkButton(buttons, text="Deselect All", width=110, fg_color="#30363d", hover_color="#484f58", command=self.deselect_all).pack(side="left", padx=4)
-        self.steps_frame = ctk.CTkFrame(c, fg_color="transparent")
-        self.steps_frame.pack(fill="x", padx=12, pady=(0, 12))
-
-        # Query output intentionally appears before field mapping.
-        self.output_card = self.card(self.scroll, "6. Generated investigation queries")
-        actionrow = ctk.CTkFrame(self.output_card, fg_color="transparent")
-        actionrow.pack(fill="x", padx=12, pady=(0, 8))
-        ctk.CTkButton(actionrow, text="Generate Selected Queries", command=self.refresh_queries).pack(side="left", padx=4)
-        ctk.CTkButton(actionrow, text="Generate Complete Investigation", command=self.select_all).pack(side="left", padx=4)
-        ctk.CTkButton(actionrow, text="Copy All", fg_color=GREEN, hover_color=GREEN_HOVER, command=self.copy_all).pack(side="left", padx=4)
-        ctk.CTkButton(actionrow, text="Export .txt", fg_color="#30363d", hover_color="#484f58", command=self.export).pack(side="left", padx=4)
-        self.output_frame = ctk.CTkFrame(self.output_card, fg_color="transparent")
-        self.output_frame.pack(fill="x", padx=12, pady=(0, 14))
-
-        c = self.card(self.scroll, "7. Field mapping")
-        ctk.CTkLabel(c, text="Default field names differ between SIEM products and data sources. Edit a field in your SIEM mapping before relying on the generated query.", text_color=MUTED, wraplength=1000, justify="left").pack(anchor="w", padx=16, pady=(0, 8))
-        self.mapping_frame = ctk.CTkFrame(c, fg_color="transparent")
-        self.mapping_frame.pack(fill="x", padx=12, pady=(0, 12))
-        ctk.CTkButton(c, text="Restore platform defaults", command=self.restore_mapping, width=190).pack(anchor="w", padx=16, pady=(0, 12))
-
-        ctk.CTkLabel(self, text="Engineered by Sohail Khan | SOC Analyst | SK", text_color=MUTED).pack(pady=(2, 10))
-
-    def on_platform_change(self, _=None):
-        self.build_mapping()
-        self.refresh_queries()
-
-    def load_investigation(self):
-        data = INVESTIGATIONS[self.investigation.get()]
-        self.description.configure(text=data["description"])
-        for widget in self.fields_frame.winfo_children():
-            widget.destroy()
-        self.field_vars = {}
-        for i, (label, key) in enumerate(data["fields"]):
-            r, col = divmod(i, 3)
-            ctk.CTkLabel(self.fields_frame, text=label, text_color=TEXT).grid(row=r * 2, column=col, sticky="w", padx=8, pady=(6, 2))
-            var = tk.StringVar()
-            self.field_vars[key] = var
-            ctk.CTkEntry(self.fields_frame, textvariable=var, width=260, placeholder_text=f"Optional {label}").grid(row=r * 2 + 1, column=col, sticky="ew", padx=8, pady=(0, 6))
-        for widget in self.steps_frame.winfo_children():
-            widget.destroy()
-        self.step_vars = []
-        for label, intent in data["steps"]:
-            var = tk.BooleanVar(value=True)
-            cb = ctk.CTkCheckBox(self.steps_frame, text=label, variable=var, text_color=TEXT, command=self.refresh_queries)
-            cb.pack(anchor="w", padx=8, pady=4)
-            self.step_vars.append((label, intent, var))
-        self.build_mapping()
-        self.refresh_queries()
-
-    def build_mapping(self):
-        for widget in self.mapping_frame.winfo_children():
-            widget.destroy()
-        self.mapping_vars = {}
-        mapping = FIELD_MAPS[self.platform.get()]
-        for i, (key, default) in enumerate(mapping.items()):
-            row, col = divmod(i, 3)
-            ctk.CTkLabel(self.mapping_frame, text=key, text_color=MUTED).grid(row=row * 2, column=col, sticky="w", padx=8, pady=(4, 1))
-            var = tk.StringVar(value=default)
-            self.mapping_vars[key] = var
-            ctk.CTkEntry(self.mapping_frame, textvariable=var, width=260).grid(row=row * 2 + 1, column=col, sticky="ew", padx=8, pady=(0, 5))
-
-    def restore_mapping(self):
-        self.build_mapping()
-        self.refresh_queries()
-
-    def current_mapping(self):
-        result = dict(FIELD_MAPS[self.platform.get()])
-        for key, var in getattr(self, "mapping_vars", {}).items():
-            result[key] = var.get().strip() or result[key]
-        return result
-
-    def get_custom_range_or_warn(self):
+def _parse_time(value, label):
+    text = safe_value(value)
+    if not text:
+        raise ValueError(f"Enter a custom {label} time.")
+    normalized = text.replace("T", " ")
+    formats = ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S")
+    for fmt in formats:
         try:
-            return parse_custom_time_range(self.custom_start.get(), self.custom_end.get())
-        except ValueError as exc:
-            messagebox.showerror("Invalid custom time frame", str(exc))
-            return "INVALID", "INVALID"
+            return datetime.strptime(normalized, fmt)
+        except ValueError:
+            continue
+    raise ValueError(
+        f"Invalid {label} time '{text}'. Use YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS."
+    )
 
-    def select_all(self):
-        for _, _, var in self.step_vars:
-            var.set(True)
-        self.refresh_queries()
 
-    def deselect_all(self):
-        for _, _, var in self.step_vars:
-            var.set(False)
-        self.refresh_queries()
+def time_bounds(mode, amount, unit, start, end):
+    if mode == "Custom":
+        start_dt = _parse_time(start, "start")
+        end_dt = _parse_time(end, "end")
+        if start_dt >= end_dt:
+            raise ValueError(
+                "Start time must be earlier than end time. "
+                f"Got start '{start}' and end '{end}'."
+            )
+        return start_dt.strftime("%Y-%m-%dT%H:%M:%S"), end_dt.strftime("%Y-%m-%dT%H:%M:%S")
 
-    def selected_time_description(self, custom_start, custom_end):
-        if custom_start and custom_end:
-            entered_start = custom_start.strftime(DISPLAY_TIME_FORMAT)
-            entered_end = custom_end.strftime(DISPLAY_TIME_FORMAT)
-            return f"Custom time frame: {entered_start} to {entered_end}"
-        return f"Relative range: {self.time_range.get()}"
+    unit_map = {"Minutes": "m", "Hours": "h", "Days": "d"}
+    try:
+        n = int(amount)
+    except (TypeError, ValueError):
+        raise ValueError("Relative time amount must be a whole number.")
+    if n < 1 or n > 100000:
+        raise ValueError("Relative time amount must be between 1 and 100000.")
+    return f"now-{n}{unit_map[unit]}", "now"
 
-    def make_query(self, intent, custom_start, custom_end):
-        return build_query(
-            self.platform.get(),
-            intent,
-            {k: v.get() for k, v in self.field_vars.items()},
-            self.time_range.get(),
-            self.index.get().strip(),
-            custom_start,
-            custom_end,
-            self.current_mapping()
+
+def get_mapping(platform, key, mappings):
+    return mappings[platform].get(key, key)
+
+
+def make_filter(field, value, platform, key=None):
+    """Return a condition string (no | WHERE prefix)."""
+    substring = key in SUBSTRING_FIELDS
+    if platform == "Splunk SPL":
+        if substring:
+            return f'{field}="*{safe_value(value)}*"'
+        return f'{field}={spl_quote(value)}'
+    if platform == "Microsoft Sentinel KQL":
+        if substring:
+            return f'tostring({field}) contains {kql_quote(value)}'
+        return f'tostring({field}) =~ {kql_quote(value)}'
+    # ES|QL
+    if substring:
+        return f'TO_LOWER(TO_STRING({field})) LIKE "*{safe_value(value).lower()}*"'
+    return f"{field} == {esql_quote(value)}"
+
+
+def build_predicate_strings(platform, profile, f):
+    """Turn typed predicate slots into a list of condition strings (no prefix, no AND join)."""
+    predicates = []
+
+    if profile["event_codes"]:
+        codes = profile["event_codes"]
+        ec = f.get("event_id", "event_id")
+        if platform == "Splunk SPL":
+            predicates.append("(" + " OR ".join(f"{ec}={c}" for c in codes) + ")")
+        elif platform == "Microsoft Sentinel KQL":
+            predicates.append("(" + " or ".join(f"tostring({ec}) == {kql_quote(c)}" for c in codes) + ")")
+        else:
+            predicates.append("(" + " OR ".join(f"TO_STRING({ec}) == {esql_quote(c)}" for c in codes) + ")")
+
+    if profile["field_values"]:
+        parts = []
+        for key, values in profile["field_values"].items():
+            field = f.get(key, key)
+            for v in values:
+                if platform == "Splunk SPL":
+                    parts.append(f'{field}={spl_quote(v)}')
+                elif platform == "Microsoft Sentinel KQL":
+                    parts.append(f'tostring({field}) =~ {kql_quote(v)}')
+                else:
+                    parts.append(f"{field} == {esql_quote(v)}")
+        if parts:
+            predicates.append("(" + " OR ".join(parts) + ")")
+
+    def _substr(field, terms):
+        if platform == "Splunk SPL":
+            return "(" + " OR ".join(f'{field}="*{safe_value(t)}*"' for t in terms) + ")"
+        elif platform == "Microsoft Sentinel KQL":
+            return "(" + " or ".join(f'tostring({field}) contains {kql_quote(t)}' for t in terms) + ")"
+        else:
+            return "(" + " OR ".join(
+                f'TO_LOWER(TO_STRING({field})) LIKE "*{safe_value(t).lower()}*"' for t in terms
+            ) + ")"
+
+    if profile["command_terms"]:
+        predicates.append(_substr(f.get("command", "command"), profile["command_terms"]))
+    if profile["uri_terms"]:
+        predicates.append(_substr(f.get("uri", "uri"), profile["uri_terms"]))
+    if profile["file_terms"]:
+        predicates.append(_substr(f.get("file", "file"), profile["file_terms"]))
+
+    if profile["process_terms"]:
+        field = f.get("process", "process")
+        terms = profile["process_terms"]
+        if platform == "Splunk SPL":
+            predicates.append("(" + " OR ".join(f'{field}={spl_quote(t)}' for t in terms) + ")")
+        elif platform == "Microsoft Sentinel KQL":
+            predicates.append("(" + " or ".join(f'tostring({field}) =~ {kql_quote(t)}' for t in terms) + ")")
+        else:
+            predicates.append("(" + " OR ".join(f"{field} == {esql_quote(t)}" for t in terms) + ")")
+
+    if profile["text_terms"]:
+        terms = profile["text_terms"]
+        if platform == "Splunk SPL":
+            predicates.append("(" + " OR ".join(spl_quote(t) for t in terms) + ")")
+        elif platform == "Microsoft Sentinel KQL":
+            predicates.append("(" + " or ".join(f'tostring(pack_all()) has {kql_quote(t)}' for t in terms) + ")")
+        else:
+            predicates.append("(" + " OR ".join(
+                f'TO_LOWER(TO_STRING(event.original)) LIKE "*{safe_value(t).lower()}*"' for t in terms
+            ) + ")")
+
+    return predicates
+
+
+def build_query(platform, investigation, step, values, time_mode, amount, unit, start, end, mappings):
+    profile = PROFILES[(investigation, step)]
+    t_start, t_end = time_bounds(time_mode, amount, unit, start, end)
+    f = {k: get_mapping(platform, k, mappings) for k in mappings[platform]}
+    supplied = {k: safe_value(v) for k, v in values.items() if safe_value(v)}
+    is_corr = profile["mode"] == "correlation"
+
+    # -----------------------------------------------------------------
+    # Splunk SPL
+    # -----------------------------------------------------------------
+    if platform == "Splunk SPL":
+        index_name = (mappings[platform].get("index") or "main").strip() or "main"
+        clauses = [f"index={index_name}", f'earliest="{t_start}"', f'latest="{t_end}"']
+        for key, value in supplied.items():
+            clauses.append(make_filter(f.get(key, key), value, platform, key=key))
+        if not is_corr:
+            clauses.extend(build_predicate_strings(platform, profile, f))
+        base = " ".join(clauses)
+
+        if is_corr:
+            ec = f["event_id"]
+            tfield = f["time"]
+            hfield = f["host"]
+            return (
+                base + f' | stats '
+                f'count(eval({ec}=4625)) as failed_count '
+                f'count(eval({ec}=4624)) as successful_count '
+                f'min(eval(if({ec}=4625, {tfield}, null()))) as first_failure '
+                f'max(eval(if({ec}=4625, {tfield}, null()))) as last_failure '
+                f'min(eval(if({ec}=4624, {tfield}, null()))) as first_success '
+                f'dc(eval(if({ec}=4625, {hfield}, null()))) as distinct_failure_hosts '
+                f'by {f["user"]} {f["src_ip"]} '
+                f'| where failed_count>0 AND successful_count>0 AND first_success > first_failure '
+                f'| eval success_after_last_failure=if(first_success > last_failure, "yes", "no") '
+                f'| convert ctime(first_failure) ctime(last_failure) ctime(first_success) '
+                f'| sort - successful_count\n\n'
+                '# Correlation is grouped by account + source IP. Rows require at least one '
+                'successful logon that occurred AFTER the first failure. '
+                'success_after_last_failure=yes means the success came after the failure '
+                'burst ended. Confirm context against raw events before escalation.'
+            )
+
+        if profile["mode"] == "timeline":
+            return base + f' | sort 0 {f["time"]} | table {f["time"]} ' + " ".join(
+                dict.fromkeys([f["host"], f["user"], f["src_ip"], f["dest_ip"], f["process"], f["command"], f["action"]])
+            ) + "\n\n# Timeline: inspect the ordered raw events; confirm field availability."
+        if profile["mode"] == "sum":
+            group_fields = [f.get(x, x) for x in profile["group"]] or [f["host"]]
+            return base + f' | stats sum(tonumber({f["bytes_out"]})) as total_outbound_bytes count as events by ' + " ".join(group_fields) + " | sort - total_outbound_bytes"
+        if profile["mode"] in ("aggregate", "timeseries"):
+            group_fields = [f.get(x, x) for x in profile["group"]]
+            if profile["mode"] == "timeseries":
+                return base + f' | timechart span=5m count by {f["domain"]}'
+            if not group_fields:
+                group_fields = [f["host"]]
+            return base + " | stats count as event_count by " + " ".join(group_fields) + " | sort - event_count"
+        return base + " | sort 0 -" + f["time"] + " | table " + " ".join(
+            dict.fromkeys([f["time"], f["host"], f["user"], f["src_ip"], f["dest_ip"],
+                           f["domain"], f["url"], f["process"], f["command"], f["file_hash"],
+                           f["action"], f["status"], f["event_id"]])
         )
 
-    def refresh_queries(self):
-        if not hasattr(self, "output_frame") or not hasattr(self, "step_vars"):
-            return
-        for widget in self.output_frame.winfo_children():
-            widget.destroy()
+    # -----------------------------------------------------------------
+    # Microsoft Sentinel KQL
+    # -----------------------------------------------------------------
+    if platform == "Microsoft Sentinel KQL":
+        override = (mappings[platform].get("table_override") or "").strip()
+        table = override if override else SENTINEL_TABLES
+        lines = [table, f"| where {f['time']} between (datetime({t_start}) .. datetime({t_end}))"]
+        for key, value in supplied.items():
+            lines.append("| where " + make_filter(f.get(key, key), value, platform, key=key))
+        if not is_corr:
+            preds = build_predicate_strings(platform, profile, f)
+            if preds:
+                lines.append("| where " + " and ".join(preds))
 
-        selected = [(label, intent) for label, intent, var in self.step_vars if var.get()]
-        if not selected:
-            ctk.CTkLabel(self.output_frame, text="No investigation steps selected. Select one or more steps to display queries.", text_color=MUTED).pack(anchor="w", padx=8, pady=12)
-            return
+        if is_corr:
+            ec = f["event_id"]
+            tfield = f["time"]
+            hfield = f["host"]
+            lines.append(f"| where tostring({ec}) in ('4625', '4624')")
+            return "\n".join(lines) + (
+                f"\n| summarize "
+                f"failed_count = countif(tostring({ec}) == '4625'), "
+                f"successful_count = countif(tostring({ec}) == '4624'), "
+                f"first_failure = minif({tfield}, tostring({ec}) == '4625'), "
+                f"last_failure = maxif({tfield}, tostring({ec}) == '4625'), "
+                f"first_success = minif({tfield}, tostring({ec}) == '4624'), "
+                f"distinct_failure_hosts = dcountif(tostring({hfield}), tostring({ec}) == '4625') "
+                f"by {f['user']}, {f['src_ip']}"
+                f"\n| where failed_count > 0 and successful_count > 0 and first_success > first_failure"
+                f"\n| extend success_after_last_failure = iff(first_success > last_failure, 'yes', 'no')"
+                f"\n| order by successful_count desc\n\n"
+                "// Grouped correlation. Rows require a successful logon AFTER the first"
+                " failure. success_after_last_failure='yes' means the success came after the"
+                " failure burst. Rows depend on EventID-bearing tables inside the union."
+            )
 
-        custom_start, custom_end = self.get_custom_range_or_warn()
-        if custom_start == "INVALID":
-            ctk.CTkLabel(self.output_frame, text="Fix the custom start/end date and time above to generate queries.", text_color=ERROR).pack(anchor="w", padx=8, pady=12)
-            return
+        if profile["mode"] == "timeline":
+            return "\n".join(lines) + f"\n| order by {f['time']} asc\n| project {f['time']}, {f['host']}, {f['user']}, {f['src_ip']}, {f['dest_ip']}, {f['process']}, {f['action']}"
+        if profile["mode"] == "sum":
+            group = [f.get(x, x) for x in profile["group"]]
+            return "\n".join(lines) + f"\n| summarize total_outbound_bytes=sum(tolong({f['bytes_out']})), events=count() by " + ", ".join(group) + "\n| order by total_outbound_bytes desc"
+        if profile["mode"] == "timeseries":
+            return "\n".join(lines) + f"\n| summarize event_count=count() by bin({f['time']}, 5m), {f['domain']}\n| order by {f['time']} asc"
+        if profile["mode"] == "aggregate":
+            group = [f.get(x, x) for x in profile["group"]] or [f["host"]]
+            return "\n".join(lines) + "\n| summarize event_count=count() by " + ", ".join(group) + "\n| order by event_count desc"
+        return "\n".join(lines) + f"\n| order by {f['time']} desc\n| take 500"
 
-        platform = self.platform.get()
-        for number, (label, intent) in enumerate(selected, 1):
-            _, purpose = INTENT_INFO.get(intent, (label, "Review related events."))
-            card = ctk.CTkFrame(self.output_frame, fg_color="#111820", corner_radius=10, border_width=1, border_color=BORDER)
-            card.pack(fill="x", padx=4, pady=7)
-            ctk.CTkLabel(card, text=f"{number}. {label}", text_color=TEXT, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", padx=12, pady=(10, 2))
-            ctk.CTkLabel(card, text=f"PURPOSE: {purpose}", text_color=MUTED, wraplength=1000, justify="left").pack(anchor="w", padx=12, pady=(0, 8))
+    # -----------------------------------------------------------------
+    # Elastic ES|QL
+    # -----------------------------------------------------------------
+    index_pattern = (mappings[platform].get("index_pattern") or "logs-*").strip() or "logs-*"
+    time_field = f["time"]
 
-            query = self.make_query(intent, custom_start, custom_end)
-            box = ctk.CTkTextbox(card, height=min(190, max(70, query.count("\n") * 22 + 48)), fg_color=QUERY_BG, text_color=QUERY_COLOR, border_width=1, border_color="#245c37", font=ctk.CTkFont(family="Consolas", size=12), wrap="none")
-            box.pack(fill="x", padx=10, pady=(0, 8))
-            box.insert("1.0", query)
-            box.configure(state="disabled")
-            ctk.CTkButton(card, text="Copy this query", width=125, height=28, command=lambda q=query: self.clipboard_copy(q)).pack(anchor="e", padx=10, pady=(0, 10))
+    conditions = []
+    if t_start.startswith("now-"):
+        conditions.append(f"{time_field} >= NOW() - {t_start[4:].upper()} AND {time_field} <= NOW()")
+    else:
+        conditions.append(f"{time_field} >= {esql_quote(t_start)} AND {time_field} <= {esql_quote(t_end)}")
 
-        if platform == "Kibana KQL" and custom_start and custom_end:
-            ctk.CTkLabel(
-                self.output_frame,
-                text="Kibana KQL note: KQL itself cannot encode an absolute date range. Set the Kibana global time picker to the custom start and end shown above.",
-                text_color=ACCENT, wraplength=1000, justify="left"
-            ).pack(anchor="w", padx=8, pady=(4, 12))
+    for key, value in supplied.items():
+        conditions.append(make_filter(f.get(key, key), value, platform, key=key))
 
-    def all_query_text(self):
-        selected = [(label, intent) for label, intent, var in self.step_vars if var.get()]
-        if not selected:
-            return ""
+    if not is_corr:
+        for p in build_predicate_strings(platform, profile, f):
+            conditions.append(p)
 
-        custom_start, custom_end = self.get_custom_range_or_warn()
-        if custom_start == "INVALID":
-            return ""
+    lines = [f"FROM {index_pattern}", "| WHERE " + " AND ".join(conditions)]
 
-        platform = self.platform.get()
-        time_description = self.selected_time_description(custom_start, custom_end)
-        parts = [
-            "SOC INVESTIGATION BUILDER",
-            f"SIEM: {platform}",
-            f"Investigation: {self.investigation.get()}",
-            time_description,
-            "Custom times are used exactly as entered; confirm they match the SIEM time zone.",
-            ""
-        ]
-        if platform == "Kibana KQL" and custom_start and custom_end:
-            parts.append("Kibana KQL NOTE: Apply the custom start/end using Kibana's global time picker; KQL has no native absolute date-range syntax.")
-            parts.append("")
-
-        for label, intent in selected:
-            _, purpose = INTENT_INFO.get(intent, (label, "Review related events."))
-            parts += [f"### {label}", f"Purpose: {purpose}", self.make_query(intent, custom_start, custom_end), ""]
-        return "\n".join(parts)
-
-    def clipboard_copy(self, text):
-        self.clipboard_clear()
-        self.clipboard_append(text)
-        self.update()
-
-    def copy_all(self):
-        content = self.all_query_text()
-        if not content.strip():
-            if not any(var.get() for _, _, var in self.step_vars):
-                messagebox.showinfo("Nothing to copy", "Select at least one investigation step.")
-            return
-        self.clipboard_copy(content)
-        messagebox.showinfo("Copied", "Selected investigation queries copied to clipboard.")
-
-    def export(self):
-        content = self.all_query_text()
-        if not content.strip():
-            if not any(var.get() for _, _, var in self.step_vars):
-                messagebox.showinfo("Nothing to export", "Select at least one investigation step.")
-            return
-        path = filedialog.asksaveasfilename(
-            defaultextension=".txt",
-            filetypes=[("Text files", "*.txt")],
-            initialfile="soc_investigation_queries.txt"
+    if is_corr:
+        ec = f["event_id"]
+        lines.append(f"| WHERE TO_STRING({ec}) IN ('4625', '4624')")
+        return "\n".join(lines) + (
+            f"\n| STATS "
+            f"failed_count = COUNT(*) WHERE TO_STRING({ec}) == '4625', "
+            f"successful_count = COUNT(*) WHERE TO_STRING({ec}) == '4624', "
+            f"first_failure = MIN({time_field}) WHERE TO_STRING({ec}) == '4625', "
+            f"last_failure = MAX({time_field}) WHERE TO_STRING({ec}) == '4625', "
+            f"first_success = MIN({time_field}) WHERE TO_STRING({ec}) == '4624' "
+            f"BY {f['user']}, {f['src_ip']}"
+            f"\n| WHERE failed_count > 0 AND successful_count > 0 AND first_success > first_failure"
+            f"\n| EVAL success_after_last_failure = CASE(first_success > last_failure, \"yes\", \"no\")"
+            f"\n| SORT successful_count DESC\n\n"
+            "// Requires ES|QL 8.13+ for conditional STATS. Rows require a success after"
+            " the first failure. success_after_last_failure='yes' means the success came"
+            " after the failure burst."
         )
+
+    if profile["mode"] == "timeline":
+        return "\n".join(lines) + f"\n| SORT {time_field} ASC\n| KEEP {time_field}, {f['host']}, {f['user']}, {f['src_ip']}, {f['dest_ip']}, {f['process']}, {f['action']}\n| LIMIT 500"
+    if profile["mode"] == "sum":
+        group = ", ".join(f.get(x, x) for x in profile["group"])
+        return "\n".join(lines) + f"\n| STATS total_outbound_bytes = SUM({f['bytes_out']}), events = COUNT(*) BY {group}\n| SORT total_outbound_bytes DESC"
+    if profile["mode"] == "timeseries":
+        return "\n".join(lines) + f"\n| STATS event_count = COUNT(*) BY BUCKET({time_field}, 5 minutes), {f['domain']}\n| SORT {time_field} ASC"
+    if profile["mode"] == "aggregate":
+        group = ", ".join(f.get(x, x) for x in profile["group"]) or f["host"]
+        return "\n".join(lines) + f"\n| STATS event_count = COUNT(*) BY {group}\n| SORT event_count DESC"
+    return "\n".join(lines) + f"\n| SORT {time_field} DESC\n| LIMIT 500"
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.geometry("1120x850")
+        self.root.minsize(900, 700)
+        self.platform = tk.StringVar(value="Splunk SPL")
+        self.investigation = tk.StringVar(value=list(INVESTIGATIONS)[0])
+        self.step = tk.StringVar(value=INVESTIGATIONS[self.investigation.get()][0])
+        self.time_mode = tk.StringVar(value="Last")
+        self.time_amount = tk.StringVar(value="24")
+        self.time_unit = tk.StringVar(value="Hours")
+        self.start_time = tk.StringVar(value="2026-12-01 00:00")
+        self.end_time = tk.StringVar(value="2026-12-01 23:59")
+        self.mappings = json.loads(json.dumps(DEFAULT_MAPPINGS))
+        self.input_vars = {}
+        self.output_text = None
+        self.profile_label = None
+        self.input_frame = None
+        self.step_combo = None
+        self._build_ui()
+        self._refresh_step()
+        self._refresh_time_controls()
+
+    def _build_ui(self):
+        if USE_CTK:
+            ctk.set_appearance_mode("dark")
+            ctk.set_default_color_theme("blue")
+            self.main = ctk.CTkFrame(self.root, fg_color="#0d1117")
+            self.main.pack(fill="both", expand=True)
+            self._ctk = True
+        else:
+            self.root.configure(bg="#0d1117")
+            self.main = tk.Frame(self.root, bg="#0d1117")
+            self.main.pack(fill="both", expand=True)
+            self._ctk = False
+
+        title = self._label(self.main, "SIEM Query Generator", 22, True)
+        title.pack(anchor="w", padx=18, pady=(14, 2))
+        subtitle = self._label(self.main, "Generate investigation queries for Splunk SPL, Sentinel KQL, and Elastic ES|QL Engineered by Sohail Khan SOC Analyst", 10)
+        subtitle.pack(anchor="w", padx=18, pady=(0, 10))
+
+        top = self._frame(self.main)
+        top.pack(fill="x", padx=16, pady=5)
+        self._label(top, "SIEM language").grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        self._combo(top, self.platform, list(DEFAULT_MAPPINGS), 0, 1, 230, self._on_platform)
+        self._label(top, "Investigation").grid(row=0, column=2, sticky="w", padx=8, pady=6)
+        self._combo(top, self.investigation, list(INVESTIGATIONS), 0, 3, 300, self._on_investigation)
+
+        timebox = self._frame(self.main)
+        timebox.pack(fill="x", padx=16, pady=5)
+        self._label(timebox, "Time range").grid(row=0, column=0, padx=8, pady=7, sticky="w")
+        self.time_mode_combo = self._combo(timebox, self.time_mode, ["Last", "Custom"], 0, 1, 100, self._refresh_time_controls)
+        self._label(timebox, "Amount").grid(row=0, column=2, padx=5)
+        self.amount_entry = self._entry(timebox, self.time_amount, 7)
+        self.amount_entry.grid(row=0, column=3, padx=5, pady=6)
+        self.unit_combo = self._combo(timebox, self.time_unit, ["Minutes", "Hours", "Days"], 0, 4, 110)
+        self._label(timebox, "Start (local SIEM time)").grid(row=1, column=0, padx=8, pady=6, sticky="w")
+        self.start_entry = self._entry(timebox, self.start_time, 20)
+        self.start_entry.grid(row=1, column=1, padx=5, pady=6, sticky="w")
+        self._label(timebox, "End (local SIEM time)").grid(row=1, column=2, padx=5, pady=6, sticky="w")
+        self.end_entry = self._entry(timebox, self.end_time, 20)
+        self.end_entry.grid(row=1, column=3, padx=5, pady=6, sticky="w")
+
+        work = self._frame(self.main)
+        work.pack(fill="x", padx=16, pady=5)
+        self._label(work, "Investigation step").grid(row=0, column=0, padx=8, pady=7, sticky="w")
+        self.step_combo = self._combo(work, self.step, INVESTIGATIONS[self.investigation.get()], 0, 1, 380, self._refresh_step)
+        self._label(work, "Choose one step. Its own input fields appear below.").grid(row=0, column=2, padx=8, sticky="w")
+
+        self.profile_label = self._label(work, "", 10)
+        self.profile_label.grid(row=1, column=0, columnspan=3, sticky="w", padx=8, pady=(2, 6))
+        self.input_frame = self._frame(work)
+        self.input_frame.grid(row=2, column=0, columnspan=3, sticky="ew", padx=6, pady=4)
+
+        actions = self._frame(self.main)
+        actions.pack(fill="x", padx=16, pady=6)
+        self._button(actions, "Generate query", self.generate).pack(side="left", padx=6, pady=7)
+        self._button(actions, "Copy query", self.copy_query).pack(side="left", padx=6, pady=7)
+        self._button(actions, "Export .txt", self.export_query).pack(side="left", padx=6, pady=7)
+        self._button(actions, "Field mapping editor", self.open_mapping).pack(side="left", padx=6, pady=7)
+
+        outbox = self._frame(self.main)
+        outbox.pack(fill="both", expand=True, padx=16, pady=(4, 8))
+        self._label(outbox, "Generated query", 13, True).pack(anchor="w", padx=8, pady=(7, 3))
+
+        if self._ctk:
+            self.output_text = ctk.CTkTextbox(outbox, font=("Consolas", 12),
+                                              fg_color="#080c12", text_color="#d6e2f0")
+            self.output_text.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        else:
+            text_frame = tk.Frame(outbox, bg="#080c12")
+            text_frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+            yscroll = ttk.Scrollbar(text_frame, orient="vertical")
+            xscroll = ttk.Scrollbar(text_frame, orient="horizontal")
+            self.output_text = tk.Text(text_frame, bg="#080c12", fg="#d6e2f0",
+                                       insertbackground="white", font=("Consolas", 11),
+                                       wrap="none", height=18,
+                                       yscrollcommand=yscroll.set,
+                                       xscrollcommand=xscroll.set)
+            yscroll.config(command=self.output_text.yview)
+            xscroll.config(command=self.output_text.xview)
+            yscroll.pack(side="right", fill="y")
+            xscroll.pack(side="bottom", fill="x")
+            self.output_text.pack(side="left", fill="both", expand=True)
+        self.output_text.insert("1.0", "Select an investigation step and click Generate query.")
+
+        note = self._label(self.main, "Query generator only — it does not run searches. Validate data sources, field mappings, and syntax in your SIEM.", 9)
+        note.pack(anchor="w", padx=18, pady=(0, 2))
+
+        footer = self._label(self.main, "Sohail Khan | SOC Analyst", 10, True)
+        footer.pack(anchor="center", padx=18, pady=(0, 10))
+
+    def _frame(self, parent):
+        if self._ctk:
+            return ctk.CTkFrame(parent, fg_color="#161b22", corner_radius=8)
+        return tk.Frame(parent, bg="#161b22", highlightbackground="#30363d", highlightthickness=1)
+
+    def _label(self, parent, text, size=11, bold=False):
+        font = ("Segoe UI", size, "bold" if bold else "normal")
+        if self._ctk:
+            return ctk.CTkLabel(parent, text=text, font=font, text_color="#e6edf3")
+        return tk.Label(parent, text=text, font=font,
+                        bg=parent.cget("bg") if "bg" in parent.keys() else "#161b22",
+                        fg="#e6edf3", anchor="w", justify="left", wraplength=1000)
+
+    def _entry(self, parent, variable, width=22):
+        if self._ctk:
+            return ctk.CTkEntry(parent, textvariable=variable, width=width * 9)
+        return tk.Entry(parent, textvariable=variable, width=width, bg="#0d1117",
+                        fg="#e6edf3", insertbackground="white", relief="flat")
+
+    def _combo(self, parent, variable, values, row, col, width=200, command=None):
+        if self._ctk:
+            widget = ctk.CTkComboBox(parent, variable=variable, values=values, width=width,
+                                     command=(lambda _v: command()) if command else None)
+            widget.grid(row=row, column=col, padx=6, pady=5, sticky="w")
+        else:
+            widget = ttk.Combobox(parent, textvariable=variable, values=values,
+                                  width=max(12, width // 9), state="readonly")
+            widget.grid(row=row, column=col, padx=6, pady=5, sticky="w")
+            if command:
+                widget.bind("<<ComboboxSelected>>", lambda _e: command())
+        return widget
+
+    def _button(self, parent, text, command):
+        if self._ctk:
+            return ctk.CTkButton(parent, text=text, command=command,
+                                 fg_color="#238636", hover_color="#2ea043")
+        return tk.Button(parent, text=text, command=command, bg="#238636",
+                         fg="white", relief="flat", padx=12, pady=5)
+
+    def _on_platform(self, *_):
+        self._refresh_step()
+
+    def _on_investigation(self, *_):
+        steps = INVESTIGATIONS[self.investigation.get()]
+        self.step.set(steps[0])
+        if self._ctk:
+            self.step_combo.configure(values=steps)
+        else:
+            self.step_combo["values"] = steps
+        self._refresh_step()
+
+    def _refresh_step(self, *_):
+        inv, step = self.investigation.get(), self.step.get()
+        if (inv, step) not in PROFILES:
+            return
+        profile = PROFILES[(inv, step)]
+        for child in self.input_frame.winfo_children():
+            child.destroy()
+        self.input_vars = {}
+        self.profile_label.configure(text=f"Purpose: {profile['purpose']}\nNote: {profile['notes']}")
+        if not profile["inputs"]:
+            self._label(self.input_frame, "No extra input is required for this step.").grid(
+                row=0, column=0, sticky="w", padx=8, pady=5)
+        else:
+            for i, key in enumerate(profile["inputs"]):
+                label, help_text = INPUTS[key]
+                base_row = (i // 2) * 3
+                col = (i % 2) * 2
+                self._label(self.input_frame, label).grid(row=base_row, column=col,
+                                                          sticky="w", padx=8, pady=(6, 0))
+                var = tk.StringVar()
+                self.input_vars[key] = var
+                self._entry(self.input_frame, var, 24).grid(row=base_row, column=col + 1,
+                                                            sticky="w", padx=6, pady=(6, 0))
+                self._label(self.input_frame, help_text, 9).grid(row=base_row + 1, column=col,
+                                                                 columnspan=2, sticky="w",
+                                                                 padx=8, pady=(0, 4))
+        self._clear_output()
+
+    def _clear_output(self):
+        self.output_text.delete("1.0", "end")
+        self.output_text.insert("1.0", "Click Generate query to build the query for the selected step.")
+
+    def _refresh_time_controls(self, *_):
+        custom = self.time_mode.get() == "Custom"
+        state = "normal" if custom else "disabled"
+        for widget in (self.start_entry, self.end_entry):
+            try: widget.configure(state=state)
+            except Exception: pass
+        for widget in (self.amount_entry, self.unit_combo):
+            try: widget.configure(state="disabled" if custom else "normal")
+            except Exception: pass
+
+    def generate(self):
+        try:
+            values = {k: v.get() for k, v in self.input_vars.items()}
+            query = build_query(self.platform.get(), self.investigation.get(), self.step.get(),
+                                values, self.time_mode.get(), self.time_amount.get(),
+                                self.time_unit.get(), self.start_time.get(), self.end_time.get(),
+                                self.mappings)
+            self.output_text.delete("1.0", "end")
+            self.output_text.insert("1.0", query)
+        except Exception as exc:
+            messagebox.showerror("Cannot generate query", str(exc))
+
+    def copy_query(self):
+        query = self.output_text.get("1.0", "end-1c")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(query)
+        self.root.update()
+        messagebox.showinfo("Copied", "Query copied to clipboard.")
+
+    def export_query(self):
+        query = self.output_text.get("1.0", "end-1c")
+        path = filedialog.asksaveasfilename(defaultextension=".txt",
+                    filetypes=[("Text file", "*.txt"), ("All files", "*.*")],
+                    initialfile="siem_query.txt")
         if path:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(content)
-            messagebox.showinfo("Export complete", f"Saved to:\n{path}")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(query)
+            messagebox.showinfo("Exported", f"Query saved to:\n{path}")
+
+    def open_mapping(self):
+        win = tk.Toplevel(self.root)
+        win.title("Editable Field Mapping")
+        win.geometry("850x650")
+        win.configure(bg="#0d1117")
+        platform_var = tk.StringVar(value=self.platform.get())
+        bar = tk.Frame(win, bg="#161b22")
+        bar.pack(fill="x", padx=10, pady=10)
+        tk.Label(bar, text="Platform", bg="#161b22", fg="white").pack(side="left", padx=8)
+        combo = ttk.Combobox(bar, textvariable=platform_var, values=list(DEFAULT_MAPPINGS),
+                             state="readonly", width=28)
+        combo.pack(side="left", padx=8)
+        body = tk.Frame(win, bg="#0d1117")
+        body.pack(fill="both", expand=True, padx=10, pady=5)
+        canvas = tk.Canvas(body, bg="#0d1117", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg="#0d1117")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        vars_by_key = {}
+
+        def populate(*_):
+            for child in inner.winfo_children(): child.destroy()
+            vars_by_key.clear()
+            for row, (key, value) in enumerate(self.mappings[platform_var.get()].items()):
+                tk.Label(inner, text=key, width=18, anchor="w", bg="#0d1117",
+                         fg="#e6edf3").grid(row=row, column=0, padx=5, pady=3, sticky="w")
+                var = tk.StringVar(value=value)
+                vars_by_key[key] = var
+                tk.Entry(inner, textvariable=var, width=45, bg="#161b22", fg="#e6edf3",
+                         insertbackground="white").grid(row=row, column=1, padx=5, pady=3, sticky="w")
+            tk.Label(inner, text="Canonical field names are on the left. Set the matching field name from your data on the right.",
+                     bg="#0d1117", fg="#9da7b3", wraplength=700).grid(row=len(vars_by_key),
+                     column=0, columnspan=2, sticky="w", padx=5, pady=10)
+
+        def save():
+            for key, var in vars_by_key.items():
+                self.mappings[platform_var.get()][key] = var.get().strip()
+            messagebox.showinfo("Saved", f"{platform_var.get()} field mappings updated for this session.")
+
+        combo.bind("<<ComboboxSelected>>", populate)
+        populate()
+        tk.Button(win, text="Save mappings", command=save, bg="#238636", fg="white",
+                  relief="flat", padx=14, pady=6).pack(pady=10)
+
+
+def main():
+    root = ctk.CTk() if USE_CTK else tk.Tk()
+    App(root)
+    root.mainloop()
 
 
 if __name__ == "__main__":
-    app = SIEMQueryAssistant()
-    app.mainloop()
-
+    main()
